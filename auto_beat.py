@@ -1,3 +1,4 @@
+import argparse
 import os
 import glob
 import random
@@ -14,9 +15,10 @@ import librosa
 import numpy as np
 
 # ================= CONFIGURATION =================
-WORKING_FOLDER = r"C:\202612_ski"               # Folder containing your GoPro footage (.MP4)
-MUSIC_FILE = rf"{WORKING_FOLDER}\bloc-party-banquet.mp3"    # Exact name of your audio file
-OUTPUT_FILE = rf"{WORKING_FOLDER}\montage_ski_beat.kdenlive"
+# Default values, can be changed on the command line: --dir and --music
+WORKING_FOLDER = r"C:\202612_ski"   # Folder containing your GoPro footage (.MP4)
+MUSIC_FILE = "Kaiser Chiefs - Na Na Na Na Naa (Official Video).mp3"  # File in the working folder, or full path
+OUTPUT_NAME = "montage_ski_beat"   # Projects are numbered: _v01, _v02...
 
 FPS = 59.94                        # Frame rate of your GoPro footage (59.94 or 29.97)
 WIDTH, HEIGHT = 3840, 2160         # 4K UHD resolution (or 1920, 1080)
@@ -123,6 +125,20 @@ def gopro_sort_key(path):
     chapter, number = m.groups()
     return (0, int(number), int(chapter), name)
 
+def creation_date(path):
+    """Recording date written in the video by the camera (empty if there is none).
+
+    The Windows "date created" is not used: it is the date of the copy.
+    """
+    res = subprocess.run([FFMPEG, "-hide_banner", "-i", path], capture_output=True)
+    m = re.search(rb"creation_time\s*:\s*(\S+)", res.stderr)
+    return m.group(1).decode() if m else ""
+
+def chronological_key(path):
+    """Sorts by recording date, then by GoPro number; undated videos come last."""
+    date = creation_date(path)
+    return (not date, date, gopro_sort_key(path))
+
 def choose_shots(catalog, shot_durations):
     """Spreads the shots across all the footage, in chronological order.
 
@@ -161,7 +177,13 @@ def add_properties(element, values):
     for name, value in values.items():
         ET.SubElement(element, "property", name=name).text = str(value)
 
-def write_project(catalog, cuts, audio_duration, transitions):
+def next_output_path(folder):
+    """First free version number, so that no previous montage is overwritten."""
+    pattern = re.compile(rf"{re.escape(OUTPUT_NAME)}_v(\d+)\.", re.IGNORECASE)
+    versions = [int(m.group(1)) for name in os.listdir(folder) if (m := pattern.match(name))]
+    return os.path.join(folder, f"{OUTPUT_NAME}_v{max(versions, default=0) + 1:02d}.kdenlive")
+
+def write_project(output_path, music_path, catalog, cuts, audio_duration, transitions):
     """Writes a project in Kdenlive format (document 1.1): 1 video track, 1 music track."""
     total = sec_to_frames(audio_duration)
     sequence = "{%s}" % uuid.uuid4()
@@ -188,7 +210,7 @@ def write_project(catalog, cuts, audio_duration, transitions):
 
     videos = [source(f"chain{i}", item["path"], sec_to_frames(item["duration"]), i + 4)
               for i, item in enumerate(catalog)]
-    music = source("chain_music", os.path.abspath(MUSIC_FILE), total, len(catalog) + 4)
+    music = source("chain_music", os.path.abspath(music_path), total, len(catalog) + 4)
 
     def playlist(identifier, values):
         element = ET.SubElement(mlt, "playlist", id=identifier)
@@ -302,22 +324,27 @@ def write_project(catalog, cuts, audio_duration, transitions):
     ET.SubElement(project, "track", {"producer": sequence, "in": "0", "out": str(total - 1)})
 
     xml_str = minidom.parseString(ET.tostring(mlt)).toprettyxml(indent="  ")
-    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
+    with open(output_path, "x", encoding="utf-8") as f:  # "x": never overwrite
         f.write(xml_str)
 
-def generate_kdenlive():
+def generate_kdenlive(folder, music):
+    folder = os.path.abspath(folder)
+    music_path = os.path.join(folder, music)  # A full path is kept as is
+    if not os.path.isdir(folder):
+        print(f"Folder '{folder}' not found!")
+        return
     # set(): on Windows, *.MP4 and *.mp4 match the same files
-    videos = sorted(set(glob.glob(os.path.join(WORKING_FOLDER, "*.MP4")) +
-                        glob.glob(os.path.join(WORKING_FOLDER, "*.mp4"))),
-                    key=gopro_sort_key)
+    videos = sorted(set(glob.glob(os.path.join(folder, "*.MP4")) +
+                        glob.glob(os.path.join(folder, "*.mp4"))),
+                    key=chronological_key)
     if not videos:
         print("No .MP4 video found in the folder!")
         return
-    if not os.path.exists(MUSIC_FILE):
-        print(f"Music file '{MUSIC_FILE}' not found!")
+    if not os.path.exists(music_path):
+        print(f"Music file '{music_path}' not found!")
         return
 
-    cuts, audio_duration = analyze_beats(MUSIC_FILE, BEATS_PER_SHOT)
+    cuts, audio_duration = analyze_beats(music_path, BEATS_PER_SHOT)
     print(f"{len(cuts)-1} rhythmic shots detected over {audio_duration:.1f}s.")
 
     catalog = []
@@ -328,9 +355,19 @@ def generate_kdenlive():
         if duration > 3.0:
             catalog.append({"path": os.path.abspath(v), "duration": duration, "action": action_times})
 
-    transitions = choose_transitions(MUSIC_FILE, cuts) if TRANSITIONS else []
-    write_project(catalog, cuts, audio_duration, transitions)
-    print(f"\nDone! Open '{OUTPUT_FILE}' in Kdenlive.")
+    transitions = choose_transitions(music_path, cuts) if TRANSITIONS else []
+    output_path = next_output_path(folder)
+    write_project(output_path, music_path, catalog, cuts, audio_duration, transitions)
+    print(f"\nDone! Open '{output_path}' in Kdenlive.")
+
+def main():
+    parser = argparse.ArgumentParser(description="GoPro montage cut on the beat, for Kdenlive.")
+    parser.add_argument("-d", "--dir", default=WORKING_FOLDER,
+                        help="folder containing the videos (default: %(default)s)")
+    parser.add_argument("-m", "--music", default=MUSIC_FILE,
+                        help="MP3 name in that folder, or full path (default: %(default)s)")
+    args = parser.parse_args()
+    generate_kdenlive(args.dir, args.music)
 
 if __name__ == "__main__":
-    generate_kdenlive()
+    main()

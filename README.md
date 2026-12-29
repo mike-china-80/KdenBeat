@@ -36,7 +36,7 @@ Avec une RTX 5080, la lecture 4K/5.3K est fluide en natif. Désactiver ou limite
    * Dans l'onglet **Speech To Text**, sélectionne **Whisper**, active le GPU, choisis le modèle **`large-v3`** ou **`turbo`** et clique sur **Download**.
 
 ### C. Exportation ultra-rapide (NVENC)
-* Lors du rendu (**Project > Render**), ouvre la catégorie **Hardware Accelerated (experimental)** et sélectionne **NVENC H264 ABR** (le plus compatible) ou **NVENC H265 ABR**.
+* Lors du rendu (**Project > Render**), ouvre la catégorie **Hardware Accelerated (experimental)** et sélectionne **NVENC H264 VBR** (le plus compatible).
 * Les préréglages marqués d'une croix rouge (VAAPI, VideoToolBox) ne sont pas disponibles sur cette machine.
 
 ---
@@ -51,11 +51,18 @@ pip install -r requirements.txt
 ```
 
 ### B. Le script `auto_beat.py`
-Le code est dans [auto_beat.py](auto_beat.py). Les réglages se trouvent en tête du fichier :
+Le code est dans [auto_beat.py](auto_beat.py). Le dossier et la musique se passent en paramètres :
 
-* `WORKING_FOLDER` : dossier des rushs GoPro (`C:\202612_ski`), sans les sous-dossiers.
-* `MUSIC_FILE` : fichier audio (`bloc-party-banquet.mp3`).
-* `OUTPUT_FILE` : projet généré (`montage_ski_beat.kdenlive`), créé dans `WORKING_FOLDER`.
+| Paramètre | Rôle | Valeur par défaut |
+|---|---|---|
+| `-d`, `--dir` | dossier des rushs GoPro, sans les sous-dossiers | `C:\202612_ski` |
+| `-m`, `--music` | nom du MP3 dans ce dossier, ou chemin complet | `Kaiser Chiefs - Na Na Na Na Naa (Official Video).mp3` |
+
+```bash
+python auto_beat.py --dir "D:\ski_2027" --music "LonelyBoy.mp3"
+```
+
+Chaque génération crée une nouvelle version dans ce dossier (`montage_ski_beat_v01.kdenlive`, `_v02`...), sans écraser les précédentes.
 
 ### C. Lancer le script
 1. Place tes fichiers `.MP4` de GoPro et le fichier audio dans `C:\202612_ski`.
@@ -63,11 +70,11 @@ Le code est dans [auto_beat.py](auto_beat.py). Les réglages se trouvent en têt
    ```bash
    python auto_beat.py
    ```
-3. Le fichier **`C:\202612_ski\montage_ski_beat.kdenlive`** est généré (il est remplacé à chaque lancement).
+3. Le script affiche le nom du projet généré, par exemple **`montage_ski_beat_v01.kdenlive`**.
 
 Le script utilise le `ffmpeg` fourni avec Kdenlive et la carte NVIDIA pour analyser les vidéos. Il produit :
 
-* des plans calés sur le rythme, dans l'ordre chronologique des enregistrements GoPro ;
+* des plans calés sur le rythme, dans l'ordre chronologique, d'après la date de création enregistrée dans chaque vidéo par la caméra (et non la date Windows, qui est celle de la copie) ;
 * des transitions choisies selon l'intensité de la musique (coupe franche, fondu court ou long, volet) ;
 * une piste musique, avec le son des rushs GoPro coupé.
 
@@ -76,14 +83,27 @@ Le script utilise le `ffmpeg` fourni avec Kdenlive et la carte NVIDIA pour analy
 ## 4. Importation et Finitions dans Kdenlive
 
 ### Ouvrir le montage généré
-* **En tant que projet complet :** Ouvre Kdenlive > **File > Open** > sélectionne **`montage_ski_beat.kdenlive`**.
-* **En tant que séquence dans un projet existant :** **Project > Add Clip or Folder** > sélectionne **`montage_ski_beat.kdenlive`**.
+* **En tant que projet complet :** Ouvre Kdenlive > **File > Open** > sélectionne la version voulue de **`montage_ski_beat_vXX.kdenlive`**.
+* **En tant que séquence dans un projet existant :** **Project > Add Clip or Folder** > sélectionne la version voulue de **`montage_ski_beat_vXX.kdenlive`**.
 
 ### Retoucher les transitions
 Les transitions sont déjà en place : tu peux les modifier ou les supprimer directement sur la timeline. Pour n'avoir que des coupes franches, mets `TRANSITIONS = False` dans [auto_beat.py](auto_beat.py).
 
 ### Exporter la vidéo
 1. Ouvre **Project > Render**.
-2. Dans **Output file**, choisis le fichier de sortie (par exemple `montage_ski_beat.mp4` dans ton dossier `Vidéos`).
-3. Dans **Presets**, ouvre **Hardware Accelerated (experimental)** et sélectionne **NVENC H264 ABR**.
-4. Laisse **Full project** coché et clique sur **Render to File**.
+2. Dans **Output file**, choisis un fichier dans un **sous-dossier** `export` du dossier des rushs, par exemple `C:\202612_ski\export\montage_ski_beat_v01.mp4` (crée le dossier `export` la première fois). Reprends le numéro de version du projet pour ne pas écraser un export précédent.
+
+   > **Important :** n'exporte jamais directement dans `C:\202612_ski`. Le script prend tous les `.MP4` de ce dossier : un montage exporté serait réutilisé comme un rush à la génération suivante. Les sous-dossiers, eux, sont ignorés.
+3. Dans **Presets**, ouvre **Hardware Accelerated (experimental)** et sélectionne **NVENC H264 VBR**.
+4. Coche **More options** et monte la qualité.
+5. Laisse **Full project** coché et clique sur **Render to File**.
+
+### Qualité de l'image après export
+Le préréglage **NVENC H264 ABR** limite par défaut le débit à 6 Mbit/s, contre environ 60 Mbit/s pour les rushs GoPro. C'est trop peu pour de la 4K à 60 images/s, surtout avec la neige et les mouvements rapides.
+
+* **Recommandé :** **NVENC H264 VBR**, avec **More options** coché et une qualité élevée.
+* **Si tu préfères ABR :** coche **More options** et mets le débit au maximum proposé, **30000 kbit/s**.
+* **Taille du fichier :** pour un montage d'environ 3 minutes, compte plusieurs centaines de Mo, voire plus d'un Go en qualité élevée.
+* **YouTube :** garde une qualité élevée, car la plateforme recompresse la vidéo.
+
+Si l'image reste mauvaise, note ce que tu vois (flou, blocs, couleurs ternes ou saccades) : les couleurs ternes et les saccades ont une autre cause que le débit.
