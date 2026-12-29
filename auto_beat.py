@@ -106,7 +106,6 @@ def find_action_moments(video_path):
     # Keep the top 50% most dynamic moments
     scores.sort(key=lambda x: x[1], reverse=True)
     best_times = [t for t, _ in scores[:max(1, len(scores) // 2)]]
-    print(f"Action analyzed: {os.path.basename(video_path)}")
     return duration, best_times
 
 def sec_to_frames(sec):
@@ -350,7 +349,12 @@ def generate_kdenlive(folder, music):
     catalog = []
     print(f"Analyzing the action in {len(videos)} videos...")
     with ThreadPoolExecutor(max_workers=PARALLEL_ANALYSES) as pool:
-        analyses = list(pool.map(find_action_moments, videos))  # Keeps the order
+        analyses = []
+        # map() returns the results in the order of the videos, so the log follows it too
+        for v, result in zip(videos, pool.map(find_action_moments, videos)):
+            analyses.append(result)
+            print(f"Action analyzed ({len(analyses)}/{len(videos)}): {os.path.basename(v)}"
+                  f"  [{creation_date(v)[:19] or 'no date'}]")
     for v, (duration, action_times) in zip(videos, analyses):
         if duration > 3.0:
             catalog.append({"path": os.path.abspath(v), "duration": duration, "action": action_times})
