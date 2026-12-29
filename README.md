@@ -52,9 +52,9 @@ pip install -r requirements.txt
 ### B. Le script `auto_beat.py`
 Le code est dans [auto_beat.py](auto_beat.py). Les réglages se trouvent en tête du fichier :
 
-* `DOSSIER_VIDEOS` : dossier des rushs GoPro (`C:\202612_ski`), sans les sous-dossiers.
-* `FICHIER_MUSIQUE` : fichier audio (`bloc-party-banquet.mp3`).
-* `FICHIER_SORTIE` : projet généré (`montage_ski_beat.kdenlive`).
+* `WORKING_FOLDER` : dossier des rushs GoPro (`C:\202612_ski`), sans les sous-dossiers.
+* `MUSIC_FILE` : fichier audio (`bloc-party-banquet.mp3`).
+* `OUTPUT_FILE` : projet généré (`montage_ski_beat.kdenlive`), créé dans `WORKING_FOLDER`.
 
 ### C. Lancer le script
 1. Place tes fichiers `.MP4` de GoPro dans `C:\202612_ski` et le fichier audio dans le dossier du projet.

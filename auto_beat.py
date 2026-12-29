@@ -1,6 +1,12 @@
 import os
 import glob
 import random
+import re
+import shutil
+import time
+import subprocess
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
 from xml.dom import minidom
 import cv2
@@ -8,130 +14,323 @@ import librosa
 import numpy as np
 
 # ================= CONFIGURATION =================
-DOSSIER_VIDEOS = r"C:\202612_ski"               # Dossier contenant tes rushs GoPro (.MP4)
-FICHIER_MUSIQUE = "bloc-party-banquet.mp3"    # Nom exact de ton fichier audio
-FICHIER_SORTIE = "montage_ski_beat.kdenlive"
+WORKING_FOLDER = r"C:\202612_ski"               # Folder containing your GoPro footage (.MP4)
+MUSIC_FILE = rf"{WORKING_FOLDER}\bloc-party-banquet.mp3"    # Exact name of your audio file
+OUTPUT_FILE = rf"{WORKING_FOLDER}\montage_ski_beat.kdenlive"
 
-FPS = 59.94                        # Cadence de tes rushs GoPro (59.94 ou 29.97)
-LARGEUR, HAUTEUR = 3840, 2160      # Résolution 4K UHD (ou 1920, 1080)
-BEATS_PAR_PLAN = 4                 # Nombre de temps musicaux par clip (ex: 4 = 1 mesure)
-DUREE_TRANSITION_IMAGES = 12       # Durée des fondus enchaînés (12 images ≈ 0.2s)
+FPS = 59.94                        # Frame rate of your GoPro footage (59.94 or 29.97)
+WIDTH, HEIGHT = 3840, 2160         # 4K UHD resolution (or 1920, 1080)
+BEATS_PER_SHOT = 4                 # Musical beats per clip (e.g. 4 = 1 bar)
+DISSOLVE_FRAMES = 12               # Short dissolve (12 frames ≈ 0.2s)
+TRANSITIONS = True                 # False: hard cuts only
+LUMAS = os.path.join(os.path.dirname(shutil.which("kdenlive") or r"C:\Program Files\kdenlive\bin\kdenlive.exe"),
+                     "data", "kdenlive", "lumas", "HD")
+WIPES = ["linear_x.pgm", "radial.pgm", "clock.pgm", "bi-linear_x.pgm", "linear_y.pgm"]
+PARALLEL_ANALYSES = 10             # Number of videos analyzed at the same time
+FFMPEG = shutil.which("ffmpeg") or r"C:\Program Files\kdenlive\bin\ffmpeg.exe"
 # =================================================
 
-def analyser_beats(audio_path, beats_par_plan):
-    print(f"Analyse du rythme de {audio_path}...")
+def analyze_beats(audio_path, beats_per_shot):
+    print(f"Analyzing the rhythm of {audio_path}...")
     y, sr = librosa.load(audio_path, sr=None)
-    duree_totale = librosa.get_duration(y=y, sr=sr)
+    total_duration = librosa.get_duration(y=y, sr=sr)
     _, beat_frames = librosa.beat.beat_track(y=y, sr=sr)
     beat_times = librosa.frames_to_time(beat_frames, sr=sr)
 
-    # Regrouper les beats (ex: toutes les 4 pulsations pour un rythme dynamique)
-    coupes = [0.0]
-    for i in range(beats_par_plan, len(beat_times), beats_par_plan):
-        if beat_times[i] - coupes[-1] >= 0.8:  # Évite les plans trop courts (< 0.8s)
-            coupes.append(float(beat_times[i]))
-    if duree_totale - coupes[-1] > 1.0:
-        coupes.append(float(duree_totale))
-    return coupes, duree_totale
+    # Group the beats (e.g. every 4 beats for a dynamic pace)
+    cuts = [0.0]
+    for i in range(beats_per_shot, len(beat_times), beats_per_shot):
+        if beat_times[i] - cuts[-1] >= 0.8:  # Avoid shots that are too short (< 0.8s)
+            cuts.append(float(beat_times[i]))
+    if total_duration - cuts[-1] > 1.0:
+        cuts.append(float(total_duration))
+    return cuts, total_duration
 
-def trouver_moments_action(video_path):
-    """Repère les segments où ça bouge le plus (descente rapide vs attente)"""
+def choose_transitions(audio_path, cuts):
+    """One transition per cut, based on the energy of the music at that point.
+
+    Returns a list of (duration in frames, wipe pattern or None);
+    duration 0 = hard cut.
+    """
+    y, sr = librosa.load(audio_path, sr=None)
+    energies = np.array([np.sqrt(np.mean(y[int(a * sr):int(b * sr)] ** 2))
+                         for a, b in zip(cuts, cuts[1:])])
+    quiet, loud = np.percentile(energies, [33, 66])
+
+    transitions, wipe_count = [], 0
+    for before, after in zip(energies, energies[1:]):
+        if after > before * 1.25:       # The music suddenly rises: quick wipe
+            transitions.append((18, WIPES[wipe_count % len(WIPES)]))
+            wipe_count += 1
+        elif after >= loud:             # Intense part: hard cut on the beat
+            transitions.append((0, None))
+        elif after <= quiet:            # Quiet part: long dissolve
+            transitions.append((36, None))
+        else:                           # In between: short dissolve
+            transitions.append((DISSOLVE_FRAMES, None))
+    return transitions
+
+def read_keyframes(video_path, gpu):
+    """Decodes only the keyframes (1 per second on GoPro) as 160x90 grayscale."""
+    command = [FFMPEG, "-hide_banner", "-nostats"]
+    if gpu:
+        command += ["-hwaccel", "cuda"]  # NVIDIA decoding (NVDEC)
+    command += ["-skip_frame", "nokey", "-i", video_path, "-an", "-sn", "-dn",
+                "-vf", "scale=160:90,format=gray,showinfo",
+                "-fps_mode", "passthrough", "-f", "rawvideo", "-"]
+    res = subprocess.run(command, capture_output=True)
+    times = [float(t) for t in re.findall(rb"pts_time:\s*([\d.]+)", res.stderr)]
+    images = np.frombuffer(res.stdout, dtype=np.uint8)
+    images = images[:images.size // (160 * 90) * (160 * 90)].reshape(-1, 90, 160)
+    return res.returncode, times, images
+
+def find_action_moments(video_path):
+    """Finds the segments with the most movement (fast descent vs waiting)"""
     cap = cv2.VideoCapture(video_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or FPS
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    duree = total_frames / fps
-
-    step = int(fps * 0.5)  # Échantillonne 2 fois par seconde pour aller vite
-    scores = []
-    prev_gray = None
-
-    for f in range(0, total_frames, step):
-        cap.set(cv2.CAP_PROP_POS_FRAMES, f)
-        ret, frame = cap.read()
-        if not ret:
-            break
-        small = cv2.resize(frame, (160, 90))
-        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-        if prev_gray is not None:
-            diff = np.mean(cv2.absdiff(gray, prev_gray))
-            scores.append((f / fps, diff))
-        prev_gray = gray
+    duration = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) / fps
     cap.release()
 
-    # Garder le top 50% des moments les plus dynamiques
+    code, times, images = read_keyframes(video_path, gpu=True)
+    if code != 0 or len(images) == 0:
+        print(f"GPU unavailable for {os.path.basename(video_path)}, decoding on CPU...")
+        code, times, images = read_keyframes(video_path, gpu=False)
+    if code != 0 or len(images) == 0:
+        raise RuntimeError(f"ffmpeg could not read {video_path}")
+
+    scores = [(t, np.mean(cv2.absdiff(image, previous)))
+              for t, previous, image in zip(times[1:], images, images[1:])]
+
+    # Keep the top 50% most dynamic moments
     scores.sort(key=lambda x: x[1], reverse=True)
-    meilleurs_temps = [t for t, _ in scores[:max(1, len(scores) // 2)]]
-    return duree, meilleurs_temps
+    best_times = [t for t, _ in scores[:max(1, len(scores) // 2)]]
+    print(f"Action analyzed: {os.path.basename(video_path)}")
+    return duration, best_times
 
 def sec_to_frames(sec):
     return int(round(sec * FPS))
 
-def generer_kdenlive():
-    # set() : sous Windows, *.MP4 et *.mp4 trouvent les mêmes fichiers
-    videos = sorted(set(glob.glob(os.path.join(DOSSIER_VIDEOS, "*.MP4")) +
-                        glob.glob(os.path.join(DOSSIER_VIDEOS, "*.mp4"))))
-    if not videos:
-        print("Aucune vidéo .MP4 trouvée dans le dossier !")
-        return
-    if not os.path.exists(FICHIER_MUSIQUE):
-        print(f"Fichier musique '{FICHIER_MUSIQUE}' introuvable !")
-        return
+def gopro_sort_key(path):
+    """Chronological sort key: GXccnnnn = chapter cc of recording nnnn.
 
-    coupes, duree_audio = analyser_beats(FICHIER_MUSIQUE, BEATS_PAR_PLAN)
-    print(f"{len(coupes)-1} plans rythmés détectés sur {duree_audio:.1f}s.")
+    Resulting order: GX010720, GX020720, GX030720, then GX010721.
+    The J_ prefix (shots filmed by Juliette) does not change the order.
+    """
+    name = os.path.basename(path).upper()
+    m = re.search(r"G[HX](\d{2})(\d{4})\.MP4$", name)
+    if not m:
+        return (1, 0, 0, name)  # Other files: after the GoPro ones, by name
+    chapter, number = m.groups()
+    return (0, int(number), int(chapter), name)
 
-    catalogue = []
-    for v in videos:
-        print(f"Analyse de l'action dans {os.path.basename(v)}...")
-        duree_v, action_times = trouver_moments_action(v)
-        if duree_v > 3.0:
-            catalogue.append({"path": os.path.abspath(v), "duree": duree_v, "action": action_times})
+def choose_shots(catalog, shot_durations):
+    """Spreads the shots across all the footage, in chronological order.
 
-    # Construction du fichier XML MLT / Kdenlive
+    The videos are laid end to end, then split into as many slices as there
+    are shots; each shot comes from an action moment within its slice.
+    Returns a list of (video index, start in seconds).
+    """
+    starts, total = [], 0.0
+    for item in catalog:
+        starts.append(total)
+        total += item["duration"]
+
+    slice_length = total / len(shot_durations)
+    shots, previous_end = [], 0.0
+    for i, shot_duration in enumerate(shot_durations):
+        a, b = i * slice_length, (i + 1) * slice_length
+        candidates = [
+            (idx, t)
+            for idx, item in enumerate(catalog)
+            for t in item["action"]
+            if max(a, previous_end) <= starts[idx] + t < b
+            and t + shot_duration < item["duration"] - 0.5
+        ]
+        if candidates:
+            idx, t = random.choice(candidates)
+        else:  # No usable action moment: start of the slice
+            position = max(a, previous_end)
+            idx = max(k for k, d in enumerate(starts) if d <= min(position, total))
+            limit = max(0.0, catalog[idx]["duration"] - shot_duration - 0.5)
+            t = min(position - starts[idx], limit)
+        shots.append((idx, t))
+        previous_end = starts[idx] + t + shot_duration
+    return shots
+
+def add_properties(element, values):
+    for name, value in values.items():
+        ET.SubElement(element, "property", name=name).text = str(value)
+
+def write_project(catalog, cuts, audio_duration, transitions):
+    """Writes a project in Kdenlive format (document 1.1): 1 video track, 1 music track."""
+    total = sec_to_frames(audio_duration)
+    sequence = "{%s}" % uuid.uuid4()
     mlt = ET.Element("mlt", LC_NUMERIC="C", producer="main_bin", version="7.28.0")
-    ET.SubElement(mlt, "profile", description="4K UHD 59.94 fps", width=str(LARGEUR),
-                  height=str(HAUTEUR), progressive="1", sample_aspect_num="1",
+    ET.SubElement(mlt, "profile", description="4K UHD 59.94 fps", width=str(WIDTH),
+                  height=str(HEIGHT), progressive="1", sample_aspect_num="1",
                   sample_aspect_den="1", display_aspect_num="16", display_aspect_den="9",
                   frame_rate_num="60000", frame_rate_den="1001", colorspace="709")
 
-    # Producers (sources vidéo + audio)
-    for idx, item in enumerate(catalogue):
-        prod = ET.SubElement(mlt, "producer", id=f"vid_{idx}")
-        ET.SubElement(prod, "property", name="resource").text = item["path"]
+    black = ET.SubElement(mlt, "producer", {"id": "black_track", "in": "0", "out": str(total - 1)})
+    add_properties(black, {"length": total, "eof": "continue", "resource": "black",
+                           "mlt_service": "color", "kdenlive:playlistid": "black_track",
+                           "set.test_audio": 0})
 
-    prod_audio = ET.SubElement(mlt, "producer", id="audio_music")
-    ET.SubElement(prod_audio, "property", name="resource").text = os.path.abspath(FICHIER_MUSIQUE)
+    # One <chain> element per source file; kdenlive:id 3 is reserved for the sequence
+    def source(identifier, path, frames, number):
+        chain = ET.SubElement(mlt, "chain", id=identifier, out=str(frames - 1))
+        add_properties(chain, {"length": frames, "eof": "pause",
+                               "resource": path.replace("\\", "/"),
+                               "mlt_service": "avformat-novalidate", "kdenlive:id": number,
+                               "kdenlive:folderid": -1,
+                               "kdenlive:control_uuid": "{%s}" % uuid.uuid4()})
+        return identifier, frames, number
 
-    # Playlists (piste vidéo et piste musique)
-    pl_vid = ET.SubElement(mlt, "playlist", id="playlist_video")
-    pl_aud = ET.SubElement(mlt, "playlist", id="playlist_audio")
-    ET.SubElement(pl_aud, "entry", producer="audio_music", **{"in": "0", "out": str(sec_to_frames(duree_audio))})
+    videos = [source(f"chain{i}", item["path"], sec_to_frames(item["duration"]), i + 4)
+              for i, item in enumerate(catalog)]
+    music = source("chain_music", os.path.abspath(MUSIC_FILE), total, len(catalog) + 4)
 
-    # Sélection des clips sur chaque intervalle musical
-    for i in range(len(coupes) - 1):
-        duree_plan = coupes[i + 1] - coupes[i]
-        frames_plan = sec_to_frames(duree_plan)
-        if frames_plan <= 1:
+    def playlist(identifier, values):
+        element = ET.SubElement(mlt, "playlist", id=identifier)
+        add_properties(element, values)
+        return element
+
+    def clip(target, chain, start, end, number):
+        entry = ET.SubElement(target, "entry", {"producer": chain, "in": str(start), "out": str(end)})
+        add_properties(entry, {"kdenlive:id": number})
+
+    def track(identifier, playlists, hidden, values):
+        tractor = ET.SubElement(mlt, "tractor", {"id": identifier, "in": "0", "out": str(total - 1)})
+        add_properties(tractor, values)
+        for name in playlists:
+            ET.SubElement(tractor, "track", hide=hidden, producer=name)
+        return tractor
+
+    audio = {"kdenlive:audio_track": 1}
+    # Track A1: the music
+    a1 = playlist("playlist0", audio)
+    playlist("playlist1", audio)
+    clip(a1, music[0], 0, total - 1, music[2])
+    track("tractor0", ["playlist0", "playlist1"], "video", audio)
+
+    # Track V1: the shots, aligned on the cuts (GoPro sound muted)
+    positions = [sec_to_frames(c) for c in cuts]
+    durations = [(end - start) / FPS for start, end in zip(positions, positions[1:])]
+    shots = []
+    for shot_duration, (idx, start_sec) in zip(durations, choose_shots(catalog, durations)):
+        chain, frames, number = videos[idx]
+        length = sec_to_frames(shot_duration)
+        start = max(0, min(sec_to_frames(start_sec), frames - length))
+        shots.append({"chain": chain, "number": number, "frames": frames,
+                      "start": start, "end": start + length - 1,
+                      "position": positions[len(shots)]})
+
+    # A mix = the two shots overlap, straddling the cut
+    mixes = []
+    for i, (duration, pattern) in enumerate(transitions[:len(shots) - 1]):
+        outgoing, incoming = shots[i], shots[i + 1]
+        # Limited by the frames available on both sides and by the shot lengths
+        half = min(duration // 2, incoming["start"], outgoing["frames"] - 1 - outgoing["end"],
+                   (outgoing["end"] - outgoing["start"]) // 3,
+                   (incoming["end"] - incoming["start"]) // 3)
+        if half < 2:
             continue
+        cut = incoming["position"]
+        outgoing["end"] += half
+        incoming["start"] -= half
+        incoming["position"] -= half
+        mixes.append((i + 1, cut - half, 2 * half, half, pattern))
 
-        vid = catalogue[i % len(catalogue)]  # Alterne entre tes différents rushs GoPro
-        candidats = [t for t in vid["action"] if t + duree_plan < vid["duree"] - 0.5]
-        debut_sec = random.choice(candidats) if candidats else max(0.0, (vid["duree"] - duree_plan) / 2)
+    video_playlists = [playlist("playlist2", {}), playlist("playlist3", {})]
+    filled = [0, 0]                         # Length already used in each playlist
+    with_mix = {m[0] for m in mixes}
+    active, shot_playlist = 0, []
+    for i, shot in enumerate(shots):
+        # The second playlist is only for mixes: after a hard cut, go back to the first
+        active = 1 - active if i in with_mix else 0
+        if shot["position"] > filled[active]:
+            ET.SubElement(video_playlists[active], "blank",
+                          length=str(shot["position"] - filled[active]))
+        clip(video_playlists[active], shot["chain"], shot["start"], shot["end"], shot["number"])
+        filled[active] = shot["position"] + shot["end"] - shot["start"] + 1
+        shot_playlist.append(active)
 
-        in_f = sec_to_frames(debut_sec)
-        out_f = in_f + frames_plan - 1
-        ET.SubElement(pl_vid, "entry", producer=f"vid_{i % len(catalogue)}", **{"in": str(in_f), "out": str(out_f)})
+    v1 = track("tractor1", ["playlist2", "playlist3"], "audio", {})
+    for n, (i, start, duration, half, pattern) in enumerate(mixes):
+        mix = ET.SubElement(v1, "transition", {"id": f"mix{n}", "in": str(start),
+                                               "out": str(start + duration - 1)})
+        values = {"a_track": 0, "b_track": 1, "mlt_service": "luma",
+                  "kdenlive_id": "luma" if pattern else "dissolve",
+                  "kdenlive:mixcut": half, "reverse": int(shot_playlist[i] == 0)}
+        if pattern:
+            values["resource"] = os.path.join(LUMAS, pattern).replace("\\", "/")
+            values["softness"] = 0.1
+        add_properties(mix, values)
 
-    # Assemblage final (Tractor)
-    tractor = ET.SubElement(mlt, "tractor", id="main_tractor")
-    ET.SubElement(tractor, "track", producer="playlist_video")
-    ET.SubElement(tractor, "track", producer="playlist_audio", hide="video")
+    # The sequence (timeline): black background + A1 + V1
+    timeline = ET.SubElement(mlt, "tractor", {"id": sequence, "in": "0", "out": str(total - 1)})
+    add_properties(timeline, {
+        "kdenlive:uuid": sequence, "kdenlive:control_uuid": sequence,
+        "kdenlive:clipname": "Ski montage", "kdenlive:id": 3, "kdenlive:folderid": 2,
+        "kdenlive:producer_type": 17, "kdenlive:clip_type": 0,
+        "kdenlive:sequenceproperties.hasAudio": 1,
+        "kdenlive:sequenceproperties.hasVideo": 1,
+        "kdenlive:sequenceproperties.tracksCount": 2,
+        "kdenlive:sequenceproperties.documentuuid": sequence})
+    for name in ("black_track", "tractor0", "tractor1"):
+        ET.SubElement(timeline, "track", producer=name)
+    audio_mix = ET.SubElement(timeline, "transition", id="transition0")
+    add_properties(audio_mix, {"a_track": 0, "b_track": 1, "mlt_service": "mix",
+                               "always_active": 1, "sum": 1, "internal_added": 237})
+    composition = ET.SubElement(timeline, "transition", id="transition1")
+    add_properties(composition, {"a_track": 0, "b_track": 2, "mlt_service": "qtblend",
+                                 "always_active": 1, "internal_added": 237})
 
-    # Sauvegarde propre
+    # Project bin: this is where Kdenlive reads the document version
+    doc = "kdenlive:docproperties."
+    project_bin = playlist("main_bin", {
+        "kdenlive:folder.-1.2": "Sequences", "kdenlive:sequenceFolder": 2,
+        doc + "version": "1.1", doc + "uuid": sequence,
+        doc + "documentid": int(time.time() * 1000), doc + "profile": "uhd_2160p_5994",
+        doc + "activetimeline": sequence, doc + "opensequences": sequence,
+        "xml_retain": 1})
+    for chain, frames, _ in [(sequence, total, 3)] + videos + [music]:
+        ET.SubElement(project_bin, "entry", {"producer": chain, "in": "0", "out": str(frames - 1)})
+
+    project = ET.SubElement(mlt, "tractor", {"id": "project", "in": "0", "out": str(total - 1)})
+    add_properties(project, {"kdenlive:projectTractor": 1})
+    ET.SubElement(project, "track", {"producer": sequence, "in": "0", "out": str(total - 1)})
+
     xml_str = minidom.parseString(ET.tostring(mlt)).toprettyxml(indent="  ")
-    with open(FICHIER_SORTIE, "w", encoding="utf-8") as f:
+    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         f.write(xml_str)
-    print(f"\nTerminé ! Ouvre '{FICHIER_SORTIE}' dans Kdenlive.")
+
+def generate_kdenlive():
+    # set(): on Windows, *.MP4 and *.mp4 match the same files
+    videos = sorted(set(glob.glob(os.path.join(WORKING_FOLDER, "*.MP4")) +
+                        glob.glob(os.path.join(WORKING_FOLDER, "*.mp4"))),
+                    key=gopro_sort_key)
+    if not videos:
+        print("No .MP4 video found in the folder!")
+        return
+    if not os.path.exists(MUSIC_FILE):
+        print(f"Music file '{MUSIC_FILE}' not found!")
+        return
+
+    cuts, audio_duration = analyze_beats(MUSIC_FILE, BEATS_PER_SHOT)
+    print(f"{len(cuts)-1} rhythmic shots detected over {audio_duration:.1f}s.")
+
+    catalog = []
+    print(f"Analyzing the action in {len(videos)} videos...")
+    with ThreadPoolExecutor(max_workers=PARALLEL_ANALYSES) as pool:
+        analyses = list(pool.map(find_action_moments, videos))  # Keeps the order
+    for v, (duration, action_times) in zip(videos, analyses):
+        if duration > 3.0:
+            catalog.append({"path": os.path.abspath(v), "duration": duration, "action": action_times})
+
+    transitions = choose_transitions(MUSIC_FILE, cuts) if TRANSITIONS else []
+    write_project(catalog, cuts, audio_duration, transitions)
+    print(f"\nDone! Open '{OUTPUT_FILE}' in Kdenlive.")
 
 if __name__ == "__main__":
-    generer_kdenlive()
+    generate_kdenlive()
