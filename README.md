@@ -51,18 +51,27 @@ pip install -r requirements.txt
 ```
 
 ### B. Le script `auto_beat.py`
-Le code est dans [auto_beat.py](auto_beat.py). Le dossier et la musique se passent en paramètres :
+Le code est dans [auto_beat.py](auto_beat.py). Le dossier, la musique et la sortie se passent en paramètres :
 
 | Paramètre | Rôle | Valeur par défaut |
 |---|---|---|
 | `-d`, `--dir` | dossier des rushs GoPro, sans les sous-dossiers | `C:\202612_ski` |
 | `-m`, `--music` | nom du MP3 dans ce dossier, ou chemin complet | `Kaiser Chiefs - Na Na Na Na Naa (Official Video).mp3` |
+| `-o`, `--output` | nom ou chemin complet du projet à créer | `montage_ski_beat_vXX.kdenlive` dans le dossier des rushs |
 
 ```bash
 python auto_beat.py --dir "D:\ski_2027" --music "LonelyBoy.mp3"
 ```
 
-Chaque génération crée une nouvelle version dans ce dossier (`montage_ski_beat_v01.kdenlive`, `_v02`...), sans écraser les précédentes.
+Exemple avec un projet de sortie en chemin relatif :
+
+```bash
+python auto_beat.py --dir "D:\GoPro\ski2024\total" --music "bloc-party-banquet.mp3" -o "..\export\ski2024"
+```
+
+Un chemin relatif passé à `-o` part du dossier des vidéos (`--dir`), pas du dossier courant : le projet créé est ici `D:\GoPro\ski2024\export\ski2024.kdenlive`.
+
+Chaque génération crée une nouvelle version dans ce dossier (`montage_ski_beat_v01.kdenlive`, `_v02`...), sans écraser les précédentes. Avec `-o`, le dossier de destination est créé au besoin ; si le fichier existe déjà, un numéro de version est ajouté.
 
 ### C. Lancer le script
 1. Place tes fichiers `.MP4` de GoPro et le fichier audio dans `C:\202612_ski`.

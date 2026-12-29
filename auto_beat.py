@@ -176,11 +176,23 @@ def add_properties(element, values):
     for name, value in values.items():
         ET.SubElement(element, "property", name=name).text = str(value)
 
-def next_output_path(folder):
+def next_output_path(folder, name=OUTPUT_NAME):
     """First free version number, so that no previous montage is overwritten."""
-    pattern = re.compile(rf"{re.escape(OUTPUT_NAME)}_v(\d+)\.", re.IGNORECASE)
-    versions = [int(m.group(1)) for name in os.listdir(folder) if (m := pattern.match(name))]
-    return os.path.join(folder, f"{OUTPUT_NAME}_v{max(versions, default=0) + 1:02d}.kdenlive")
+    pattern = re.compile(rf"{re.escape(name)}_v(\d+)\.", re.IGNORECASE)
+    versions = [int(m.group(1)) for f in os.listdir(folder) if (m := pattern.match(f))]
+    return os.path.join(folder, f"{name}_v{max(versions, default=0) + 1:02d}.kdenlive")
+
+def output_path_for(folder, output):
+    """Path of the new project: the requested one, or a numbered one."""
+    if not output:
+        return next_output_path(folder)
+    path = os.path.abspath(os.path.join(folder, output))  # A full path is kept as is
+    if not path.lower().endswith(".kdenlive"):
+        path += ".kdenlive"
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.exists(path):  # Never overwrite: add a version number
+        return next_output_path(os.path.dirname(path), os.path.splitext(os.path.basename(path))[0])
+    return path
 
 def write_project(output_path, music_path, catalog, cuts, audio_duration, transitions):
     """Writes a project in Kdenlive format (document 1.1): 1 video track, 1 music track."""
@@ -326,7 +338,7 @@ def write_project(output_path, music_path, catalog, cuts, audio_duration, transi
     with open(output_path, "x", encoding="utf-8") as f:  # "x": never overwrite
         f.write(xml_str)
 
-def generate_kdenlive(folder, music):
+def generate_kdenlive(folder, music, output=None):
     folder = os.path.abspath(folder)
     music_path = os.path.join(folder, music)  # A full path is kept as is
     if not os.path.isdir(folder):
@@ -360,7 +372,7 @@ def generate_kdenlive(folder, music):
             catalog.append({"path": os.path.abspath(v), "duration": duration, "action": action_times})
 
     transitions = choose_transitions(music_path, cuts) if TRANSITIONS else []
-    output_path = next_output_path(folder)
+    output_path = output_path_for(folder, output)
     write_project(output_path, music_path, catalog, cuts, audio_duration, transitions)
     print(f"\nDone! Open '{output_path}' in Kdenlive.")
 
@@ -370,8 +382,10 @@ def main():
                         help="folder containing the videos (default: %(default)s)")
     parser.add_argument("-m", "--music", default=MUSIC_FILE,
                         help="MP3 name in that folder, or full path (default: %(default)s)")
+    parser.add_argument("-o", "--output",
+                        help="project name or full path (default: numbered in the video folder)")
     args = parser.parse_args()
-    generate_kdenlive(args.dir, args.music)
+    generate_kdenlive(args.dir, args.music, args.output)
 
 if __name__ == "__main__":
     main()
