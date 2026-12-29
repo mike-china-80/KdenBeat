@@ -36,7 +36,8 @@ Avec une RTX 5080, la lecture 4K/5.3K est fluide en natif. Désactiver ou limite
    * Dans l'onglet **Speech To Text**, sélectionne **Whisper**, active le GPU, choisis le modèle **`large-v3`** ou **`turbo`** et clique sur **Download**.
 
 ### C. Exportation ultra-rapide (NVENC)
-* Lors du rendu (**Project > Render**), ouvre la catégorie **Hardware Accelerated (NVENC)** et sélectionne **MP4-H264/AAC (NVENC)** ou **MP4-H265/HEVC (NVENC)**.
+* Lors du rendu (**Project > Render**), ouvre la catégorie **Hardware Accelerated (experimental)** et sélectionne **NVENC H264 ABR** (le plus compatible) ou **NVENC H265 ABR**.
+* Les préréglages marqués d'une croix rouge (VAAPI, VideoToolBox) ne sont pas disponibles sur cette machine.
 
 ---
 
@@ -57,12 +58,18 @@ Le code est dans [auto_beat.py](auto_beat.py). Les réglages se trouvent en têt
 * `OUTPUT_FILE` : projet généré (`montage_ski_beat.kdenlive`), créé dans `WORKING_FOLDER`.
 
 ### C. Lancer le script
-1. Place tes fichiers `.MP4` de GoPro dans `C:\202612_ski` et le fichier audio dans le dossier du projet.
+1. Place tes fichiers `.MP4` de GoPro et le fichier audio dans `C:\202612_ski`.
 2. Exécute dans le terminal, depuis le dossier du projet :
    ```bash
    python auto_beat.py
    ```
-3. Le fichier **`montage_ski_beat.kdenlive`** est généré automatiquement.
+3. Le fichier **`C:\202612_ski\montage_ski_beat.kdenlive`** est généré (il est remplacé à chaque lancement).
+
+Le script utilise le `ffmpeg` fourni avec Kdenlive et la carte NVIDIA pour analyser les vidéos. Il produit :
+
+* des plans calés sur le rythme, dans l'ordre chronologique des enregistrements GoPro ;
+* des transitions choisies selon l'intensité de la musique (coupe franche, fondu court ou long, volet) ;
+* une piste musique, avec le son des rushs GoPro coupé.
 
 ---
 
@@ -72,10 +79,11 @@ Le code est dans [auto_beat.py](auto_beat.py). Les réglages se trouvent en têt
 * **En tant que projet complet :** Ouvre Kdenlive > **File > Open** > sélectionne **`montage_ski_beat.kdenlive`**.
 * **En tant que séquence dans un projet existant :** **Project > Add Clip or Folder** > sélectionne **`montage_ski_beat.kdenlive`**.
 
-### Ajouter les transitions automatiques entre tous les plans
-1. Sélectionne tous les clips vidéo sur la timeline (**Ctrl + A**).
-2. Va dans **Timeline > Current Track > Add Mix to All Clips** pour créer instantanément un fondu enchaîné entre chaque coupe musicale.
+### Retoucher les transitions
+Les transitions sont déjà en place : tu peux les modifier ou les supprimer directement sur la timeline. Pour n'avoir que des coupes franches, mets `TRANSITIONS = False` dans [auto_beat.py](auto_beat.py).
 
-### Ajuster le son & exporter
-1. Coupe ou baisse le son d'origine des rushs GoPro sur la piste vidéo (icône haut-parleur à gauche de la piste `V1`) pour laisser ressortir la musique.
-2. Exporte ta vidéo via **Project > Render > Hardware Accelerated (NVENC) > MP4-H264/AAC (NVENC)**.
+### Exporter la vidéo
+1. Ouvre **Project > Render**.
+2. Dans **Output file**, choisis le fichier de sortie (par exemple `montage_ski_beat.mp4` dans ton dossier `Vidéos`).
+3. Dans **Presets**, ouvre **Hardware Accelerated (experimental)** et sélectionne **NVENC H264 ABR**.
+4. Laisse **Full project** coché et clique sur **Render to File**.
