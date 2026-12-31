@@ -1,11 +1,13 @@
 """Preview window of the selected shots, opened only by `auto_beat.py --preview`.
 
 Uses tkinter (standard library). Nothing is written to the footage folder:
-thumbnails live in a temporary folder removed when the window closes.
+thumbnails and playback excerpts live in a temporary folder removed when the
+window closes.
 """
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
@@ -14,7 +16,12 @@ from tkinter import ttk
 THUMB_WIDTH, THUMB_HEIGHT = 160, 90
 TIMELINE_WIDTH, TIMELINE_HEIGHT = 1000, 70
 KEPT, EXCLUDED = "Gardé", "Exclu"
-THUMBNAIL_TIMEOUT = 60  # seconds, per ffmpeg call
+PLAY, STOP = "Lire", "Arrêter"
+PLAYER_UNAVAILABLE = "Lecture indisponible"
+THUMBNAIL_TIMEOUT = 60    # seconds, per ffmpeg call
+THUMBNAIL_POLL_MS = 50    # UI-thread polling interval for thumbnail jobs
+PLAYBACK_POLL_MS = 200    # UI-thread polling interval for running players
+PLAYBACK_TIMEOUT = 120    # seconds, per ffmpeg excerpt cut (fallback player)
 
 
 def display_available():
@@ -45,21 +52,90 @@ def extract_thumbnail(ffmpeg, video_path, seconds, output_path):
     return result.returncode == 0 and os.path.isfile(output_path)
 
 
+def resolve_ffplay(ffplay):
+    """Returns the ffplay executable to use: the one passed in, else the one on the PATH."""
+    return ffplay or shutil.which("ffplay")
+
+
+def playback_command(ffplay, video_path, start, duration):
+    """ffplay argv playing exactly [start, start+duration] of video_path (list argv, never a shell)."""
+    return [ffplay, "-autoexit",
+            "-ss", f"{start:.3f}", "-t", f"{duration:.3f}",
+            "-i", video_path,
+            "-protocol_whitelist", "file,pipe"]
+
+
+def system_opener():
+    """Path of an OS file opener (xdg-open/open), or None when none is on the PATH."""
+    if sys.platform == "win32":
+        return None  # Windows uses os.startfile directly
+    return shutil.which("xdg-open") or shutil.which("open")
+
+
+def player_available(ffplay):
+    """True when some playback path exists: ffplay, or the OS default player."""
+    return ffplay is not None or sys.platform == "win32" or system_opener() is not None
+
+
+def open_with_system(path):
+    """Opens path with the OS default player; returns a Popen handle, or None when impossible."""
+    if sys.platform == "win32":
+        os.startfile(path)  # local excerpt file produced by this preview
+        return None
+    opener = system_opener()
+    if opener is None:
+        return None
+    return subprocess.Popen([opener, path],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def write_excerpt(ffmpeg, video_path, start, duration, output_path):
+    """Cuts [start, start+duration] of video_path into a temp mp4; returns True on success."""
+    command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+               "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", video_path,
+               "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+               "-c:a", "aac", output_path]
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=PLAYBACK_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and os.path.isfile(output_path)
+
+
+def terminate_process(process):
+    """Terminates a player process: terminate, then kill if it ignores terminate."""
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        process.kill()
+
+
 class PreviewWindow:
     """The window: timeline, scrolling list of shot cards, action bar."""
 
     def __init__(self, root, catalog, cuts, beat_times, music_path, shots,
-                 reroll, regenerate, ffmpeg, thumb_dir):
+                 reroll, regenerate, ffmpeg, thumb_dir, ffplay=None):
         self.root, self.catalog, self.cuts = root, catalog, cuts
         self.beat_times, self.reroll, self.regenerate = beat_times, reroll, regenerate
         self.ffmpeg, self.thumb_dir = ffmpeg, thumb_dir
+        self.ffplay = resolve_ffplay(ffplay)
+        self.play_available = player_available(self.ffplay)
         self.shots = list(shots)
         self.kept = [True] * len(shots)
-        self.durations = [b - a for a, b in zip(cuts, cuts[1:])]
+        self.durations = [b - a for a, b in zip(cuts, cuts[1:])]  # single source of durations
         self.result = None
         self.images = [None] * len(shots)    # references kept so tkinter does not drop them
         self.cards = []
-        self.generation = 0                  # makes thumbnail names unique after a redraw
+        self.tab_order = []                   # focusable widgets, in authored Tab order
+        self.generation = 0                   # makes thumbnail names unique after a redraw
+        self.pending_thumbnails = {}          # index -> (path, future), polled via root.after
+        self.players = {}                     # index -> Popen handle of a running player
+        self.playing = None                   # index of the card being played, or None
+        self._playback_after = None
+        self._closed = False
         self.pool = ThreadPoolExecutor(max_workers=4)
         root.title(f"Aperçu des plans — {os.path.basename(music_path)} — "
                    f"{len(shots)} plans sur {len(catalog)} rushs")
@@ -69,6 +145,7 @@ class PreviewWindow:
         root.protocol("WM_DELETE_WINDOW", self.cancel)
         self.load_thumbnails(range(len(shots)))
         self.refresh_all()
+        self._playback_after = root.after(PLAYBACK_POLL_MS, self.poll_playback)
 
     # ---- construction -------------------------------------------------
     def build_timeline(self):
@@ -109,34 +186,62 @@ class PreviewWindow:
         status.pack(side="left")
         buttons = ttk.Frame(card)
         buttons.pack(side="right")
-        for label, action in (("Garder", self.keep), ("Exclure", self.exclude),
-                              ("Remplacer", self.replace)):
-            ttk.Button(buttons, text=label, command=lambda a=action, i=index: a(i)).pack(side="left", padx=2)
-        return {"thumbnail": thumbnail, "info": info, "status": status}
+        # Tab order is authored explicitly: widgets are created in the order they receive Tab.
+        play = ttk.Button(buttons,
+                          text=PLAY if self.play_available else PLAYER_UNAVAILABLE,
+                          command=lambda i=index: self.toggle_play(i))
+        if not self.play_available:
+            play.state(["disabled"])
+        play.pack(side="left", padx=2)
+        keep = ttk.Button(buttons, text="Garder", command=lambda i=index: self.keep(i))
+        keep.pack(side="left", padx=2)
+        exclude = ttk.Button(buttons, text="Exclure", command=lambda i=index: self.exclude(i))
+        exclude.pack(side="left", padx=2)
+        replace = ttk.Button(buttons, text="Remplacer", command=lambda i=index: self.replace(i))
+        replace.pack(side="left", padx=2)
+        self.tab_order.extend([play, keep, exclude, replace])
+        return {"frame": card, "thumbnail": thumbnail, "info": info, "status": status,
+                "play": play, "keep": keep, "exclude": exclude, "replace": replace}
 
     def build_actions(self):
         bar = ttk.Frame(self.root, padding=6)
         bar.pack(side="bottom", fill="x")
-        ttk.Button(bar, text="Tout régénérer", command=self.regenerate_all).pack(side="left")
-        ttk.Button(bar, text="Annuler", command=self.cancel).pack(side="right", padx=4)
+        regenerate = ttk.Button(bar, text="Tout régénérer", command=self.regenerate_all)
+        regenerate.pack(side="left")
+        cancel = ttk.Button(bar, text="Annuler", command=self.cancel)
+        cancel.pack(side="right", padx=4)
         self.confirm_button = ttk.Button(bar, text="Confirmer", command=self.confirm)
         self.confirm_button.pack(side="right")
         self.summary = ttk.Label(bar)
         self.summary.pack(side="right", padx=12)
+        self.tab_order.extend([regenerate, self.confirm_button, cancel])
 
-    # ---- thumbnails ---------------------------------------------------
+    # ---- thumbnails (never blocking the UI thread) ---------------------
     def load_thumbnails(self, indexes):
-        """Extracts the frames in parallel, then shows them (or a substitute)."""
+        """Submits the frame extractions, then polls them with root.after (no blocking .result())."""
         self.generation += 1
-        jobs = []
+        generation = self.generation
         for index in indexes:
             video, start = self.shots[index]
-            path = os.path.join(self.thumb_dir, f"shot_{index:04d}_{self.generation}.png")
-            jobs.append((index, path, self.pool.submit(
-                extract_thumbnail, self.ffmpeg, self.catalog[video]["path"], start, path)))
-        for index, path, job in jobs:
-            self.images[index] = self.read_image(path) if job.result() else None
-            self.show_thumbnail(index)
+            path = os.path.join(self.thumb_dir, f"shot_{index:04d}_{generation}.png")
+            self.pending_thumbnails[index] = (path, self.pool.submit(
+                extract_thumbnail, self.ffmpeg, self.catalog[video]["path"], start, path))
+        if self.pending_thumbnails:
+            root_after = self.root.after
+            root_after(THUMBNAIL_POLL_MS, lambda: self.poll_thumbnails(generation))
+
+    def poll_thumbnails(self, generation):
+        for index in list(self.pending_thumbnails):
+            path, job = self.pending_thumbnails[index]
+            if not job.done():
+                continue
+            del self.pending_thumbnails[index]
+            image = self.read_image(path) if job.result() else None
+            if generation == self.generation:  # stale-generation guard: ignore redrawn cards
+                self.images[index] = image
+                self.show_thumbnail(index)
+        if self.pending_thumbnails:
+            self.root.after(THUMBNAIL_POLL_MS, lambda: self.poll_thumbnails(generation))
 
     @staticmethod
     def read_image(path):
@@ -153,6 +258,57 @@ class PreviewWindow:
         else:
             label.configure(image=image, text="", width=THUMB_WIDTH, height=THUMB_HEIGHT)
 
+    # ---- playback -----------------------------------------------------
+    def toggle_play(self, index):
+        """« Lire »/« Arrêter » on one card; only one playback at a time."""
+        if self.playing == index:
+            self.stop_playback()
+            return
+        self.stop_playback()
+        handle = self.start_playback(index)
+        if handle is None:
+            return
+        self.players[index] = handle
+        self.playing = index
+        self.refresh_play_buttons()
+
+    def start_playback(self, index):
+        """Plays [start, start+current duration] of the shot; returns a Popen handle or None."""
+        video, start = self.shots[index]
+        source = self.catalog[video]["path"]
+        duration = self.durations[index]
+        if self.ffplay is not None:
+            return subprocess.Popen(
+                playback_command(self.ffplay, source, start, duration),
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # fallback: cut the excerpt to a temp mp4 in the preview temp dir, OS opener
+        excerpt = os.path.join(self.thumb_dir, f"excerpt_{index:04d}_{self.generation}.mp4")
+        if not write_excerpt(self.ffmpeg, source, start, duration, excerpt):
+            return None
+        return open_with_system(excerpt)
+
+    def stop_playback(self):
+        """Terminates every registered player and resets the play state."""
+        for handle in self.players.values():
+            terminate_process(handle)
+        self.players.clear()
+        if self.playing is not None:
+            self.playing = None
+            self.refresh_play_buttons()
+
+    def poll_playback(self):
+        """Detects the natural end of the excerpt: the label goes back to « Lire »."""
+        if self.playing is not None and self.playing in self.players:
+            if self.players[self.playing].poll() is not None:
+                del self.players[self.playing]
+                self.playing = None
+                self.refresh_play_buttons()
+        self._playback_after = self.root.after(PLAYBACK_POLL_MS, self.poll_playback)
+
+    def refresh_play_buttons(self):
+        for index, card in enumerate(self.cards):
+            card["play"].configure(text=STOP if index == self.playing else PLAY)
+
     # ---- display ------------------------------------------------------
     def refresh_card(self, index):
         video, start = self.shots[index]
@@ -168,6 +324,7 @@ class PreviewWindow:
         for index in range(len(self.shots)):
             self.refresh_card(index)
         self.draw_timeline()
+        self.refresh_play_buttons()
         count = sum(self.kept)
         self.summary.configure(text=f"{count} plan(s) gardé(s) sur {len(self.shots)}")
         self.confirm_button.state(["!disabled"] if count else ["disabled"])
@@ -179,12 +336,14 @@ class PreviewWindow:
         for beat in self.beat_times:
             x = beat * scale
             canvas.create_line(x, 0, x, 12, fill="#bbbbbb")
-        for index, (a, b) in enumerate(zip(self.cuts, self.cuts[1:])):
+        for index, duration in enumerate(self.durations):
+            a = self.cuts[index]
+            b = a + duration
             kept = self.kept[index]
             canvas.create_rectangle(a * scale, 20, b * scale, 60,
                                     fill="#9ecbff" if kept else "white",
                                     stipple="" if kept else "gray50", outline="black")
-            if (b - a) * scale >= 14:
+            if duration * scale >= 14:
                 canvas.create_text((a + b) / 2 * scale, 40,
                                    text=str(index + 1) if kept else f"{index + 1}✗")
         for cut in self.cuts:
@@ -192,19 +351,25 @@ class PreviewWindow:
 
     # ---- actions ------------------------------------------------------
     def keep(self, index):
+        if index == self.playing:  # any state change on the playing card stops playback
+            self.stop_playback()
         self.kept[index] = True
         self.refresh_all()
 
     def exclude(self, index):
+        if index == self.playing:
+            self.stop_playback()
         self.kept[index] = False
         self.refresh_all()
 
     def replace(self, index):
+        self.stop_playback()
         self.shots[index] = self.reroll(self.shots, index)
         self.load_thumbnails([index])
         self.refresh_all()
 
     def regenerate_all(self):
+        self.stop_playback()
         self.shots = list(self.regenerate())
         self.kept = [True] * len(self.shots)
         self.load_thumbnails(range(len(self.shots)))
@@ -221,11 +386,22 @@ class PreviewWindow:
         self.close()
 
     def close(self):
-        self.pool.shutdown(wait=False)
+        """Safe teardown: players, polling, pool (cancelling futures), then the window."""
+        if self._closed:
+            return
+        self._closed = True
+        self.stop_playback()
+        if self._playback_after is not None:
+            try:
+                self.root.after_cancel(self._playback_after)
+            except tk.TclError:
+                pass  # the window is already gone
+        self.pool.shutdown(wait=False, cancel_futures=True)
         self.root.destroy()
 
 
-def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerate, ffmpeg):
+def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerate, ffmpeg,
+                 ffplay=None):
     """Opens the preview window and blocks until Confirm or Cancel.
 
     Args:
@@ -236,7 +412,8 @@ def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerat
         shots: list of (video index, start in seconds), one per shot.
         reroll: reroll(shots, index) -> new (video index, start) for that shot.
         regenerate: regenerate() -> a fresh list of shots.
-        ffmpeg: ffmpeg executable used for the thumbnails.
+        ffmpeg: ffmpeg executable used for the thumbnails and the fallback excerpt.
+        ffplay: ffplay executable used for playback; resolved from the PATH when None.
 
     Returns:
         A list aligned with the shots, with None for each excluded shot, or
@@ -246,8 +423,12 @@ def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerat
     try:
         root = tk.Tk()
         window = PreviewWindow(root, catalog, cuts, beat_times, music_path, shots,
-                               reroll, regenerate, ffmpeg, thumb_dir)
-        root.mainloop()
+                               reroll, regenerate, ffmpeg=ffmpeg, thumb_dir=thumb_dir,
+                               ffplay=ffplay)
+        try:
+            root.mainloop()
+        finally:
+            window.close()  # also on Ctrl+C: players stopped, futures cancelled
         return window.result
     finally:
-        shutil.rmtree(thumb_dir, ignore_errors=True)
+        shutil.rmtree(thumb_dir, ignore_errors=True)  # temp dir removed last
