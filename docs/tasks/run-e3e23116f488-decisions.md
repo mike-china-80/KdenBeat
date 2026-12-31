@@ -295,3 +295,12 @@
   Answer: Acceptable for dev, no Critical/High/Medium; low reservations (ffmpeg -protocol_whitelist, Windows cwd PATH lookup, requirements.txt UTF-16 and unaudited pins) to be reopened at prod.
 - Question: tester: independent verification of AC-P1..AC-P5 and of the 'suite red' claim
   Answer: 33 passed, the red-suite claim is refuted; AC-P1, P2, P4 and P5 are partial for lack of tests (E4-E6, seed parity, real write_project, PreviewWindow).
+
+- **Full-suite gate.** the full suite is red on the integrated branch (shard 1, shard 2). Phase dev.
+
+## Questions to the Project Lead: review
+
+- Question: itso: security review of preview_ui.py and the preview/seed changes
+  Answer: Acceptable for dev, no Critical/High/Medium; low reservations (ffmpeg -protocol_whitelist, Windows cwd PATH lookup, requirements.txt UTF-16/unaudited pins) to reopen at prod (recorded answer reused).
+- Question: tester: independent verification of AC-P1..AC-P5 and the 'suite red' claim
+  Answer: 33 passed, red-suite claim refuted (confirmed by my rerun); AC-P1, P2, P4 and P5 partial for lack of tests (recorded answer reused).
