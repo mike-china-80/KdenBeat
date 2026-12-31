@@ -12,13 +12,13 @@ Commence par écrire les spec actuelle et ensuite fait les évoluée pour la ver
 
 # Plan — montage_beat v1.1.0: scene preview interface and launch command (revised after plan-review, run e3e23116f488)
 
-Branch `task/v1.1.0`, phase dev. This step is read-only. I created, changed and committed no project file; the working tree is clean. The console saves this message as the run's plan file.
+Branch `task/v1.1.0`, phase dev. This step is read-only: I changed and committed no project file, and the working tree is clean. The console saves this message as the run's plan file.
 
 ## Request
 
 The operator's request, verbatim and in French: « je voudrais ajouter un preview des scénes selectioné dans une interface que je te laisse choissir et pouvoir lancer selectionner la commande de l'interface aussi. Commence par écrire les spec actuelle et ensuite fait les évoluée pour la version 1.1.0 »
 
-The plan delivers four increments, one after another, with none deferred or excluded:
+The plan delivers four increments, one after another. None is deferred or excluded.
 1. Write the current specs first.
 2. Write the evolved v1.1.0 specs.
 3. Add the scene preview in a chosen interface.
@@ -26,22 +26,19 @@ The plan delivers four increments, one after another, with none deferred or excl
 
 ## Review outcome of this step
 
-I did not rebuild the draft. I made two corrections:
-- I stripped the stale transcript that sat under the old `## Plan` heading in the on-disk draft. This was finding F-1 in earlier reviews.
-- I re-checked the code references against `auto_beat.py` in this worktree.
+I did not rebuild the draft. The recorded specialist input in `docs/tasks/run-e3e23116f488-decisions.md` (197 lines) agrees across all earlier waves, so I reused it and spawned no new subagent. Under the dev-phase rule I consulted no further roles. I asked no operator questions.
 
-The recorded specialist input in `docs/tasks/run-e3e23116f488-decisions.md` agrees across all earlier waves. I reused it and spawned no new subagent. Under the dev-phase rule I consulted no further roles, and I asked no operator questions.
+One correction this step: `/mnt/c/DEV/AcpGenerator/agents/team_lead.md` is now readable, so reservation RS-1 (unreadable role files) is narrowed. It stays open only for the roles I could not re-read.
 
 | Check | Result |
 |---|---|
-| R-OG-81.2 task declaration | PASS. The plan has exactly one fenced `acp-tasks` block with valid JSON. `id`, `depends_on` and `files` are present on all six tasks. Every dependency resolves. Six id-headed prose sections each map to one task. The section "Shared files that force serial work" names `auto_beat.py`. |
+| R-OG-81.2 task declaration | PASS. The plan has exactly one fenced `acp-tasks` block with valid JSON. `id`, `depends_on` and `files` are present on all six tasks. Every dependency resolves. Six id-headed prose sections each map to one declared task. The section "Shared files that force serial work" names `auto_beat.py`. |
 | UX Analyst vs task scope | MATCH. The F1–F4 preview flow, the `-p/--preview` launch command, the E1–E7 error states and the specs-first order cover all four request elements. Its advisories are dispositioned by D2, D3 and AC-S3. |
 | UI Designer vs task scope and code | MATCH. The wireframe, timeline, 160×90 thumbnails and Garder/Exclure/Remplacer actions fit D1, D2, D5 and D7. `len(shots)==len(cuts)-1` holds. |
-| Code references re-verified this step | `choose_shots` def at line 141. `random.choice` at 165. The `choose_shots` call at 253, inside `write_project` (def at 197). `open(output_path, "x")` at 338. The `duration > 3.0` filter at 371. `main()` at 379. All are exact. |
+| Code references | `choose_shots` def at line 141. `random.choice` at 165. The `choose_shots` call at 253, inside `write_project` (def at 197). `open(output_path, "x")` at 338. The `duration > 3.0` filter at 371. `main()` at 379. All were verified against `auto_beat.py` in this worktree. |
 | Disagreements | None remain. D1 is reconciled to tkinter, which team_lead endorsed over the rendered-video alternative. |
-| Lessons section | Present. See below. |
-| Role-file access | `/mnt/c/DEV/AcpGenerator/AGENTS.md` and `agents/*.md` were unreadable in earlier waves because the approval callback denied access. Role rules come from the run brief (reservation RS-1). |
-| Models | Role pairs follow the run brief: claude/sonnet for analyst, architect, documentalist, itso, spec_specialist, team_lead, ui_designer and ux_analyst. vibe/mistral-large-4-0 for dba_dwh_specialist, developer, operator_delegate and tester. The console spawns one agent per attempt, so the pair is conveyed, not enforced. |
+| Lessons section | Present, see below. |
+| Models | The run brief's pairs are conveyed to each role. claude/sonnet: analyst, architect, documentalist, itso, spec_specialist, team_lead, ui_designer, ux_analyst. vibe/mistral-large-4-0: dba_dwh_specialist, developer, operator_delegate, tester. The console spawns one agent per attempt, so the pair is conveyed, not enforced. |
 
 ## Reconnaissance
 
@@ -76,7 +73,7 @@ Spec clauses and sources:
 
 ## Lessons from earlier reviews
 
-Four classes of error from earlier refused runs apply here. Each has a rule and an acceptance check that prevents it from the first increment.
+Five classes of error from earlier refused runs apply here. Each has a rule and an acceptance check that prevents it from the first increment.
 
 1. **Implemented but never wired to an operator-visible surface** (R-OG-70: `explain_difference` was unit-tested but never called).
    - Rule: every feature must be reachable end to end from the CLI or UI.
@@ -303,18 +300,18 @@ Both tasks edit this one file, so P4 must run after P3. `depends_on` enforces th
 
 ## Role contributions (this review)
 
-- **team_lead** (claude/sonnet): consulted in earlier waves, and its recorded answers are reused. Verdict: READY, ok=true, zero blocking items. It endorses D1 tkinter. R-OG-81.2 passes on every clause. The UX and UI contributions match. Findings F-1 (residual transcript, now stripped), F-2 (console role files unreadable, environmental) and F-3 (historical "injective" wording in one decisions entry, a record imprecision only) are dispositioned.
+- **team_lead** (claude/sonnet): consulted in earlier waves, and its recorded answers are reused. Verdict: READY, ok=true, zero blocking items. It endorses D1 tkinter. R-OG-81.2 passes on every clause. The UX and UI contributions match. Findings F-1 (residual transcript, stripped), F-2 (console role files unreadable, now partly resolved) and F-3 (historical "injective" wording in one decisions entry, a record imprecision only) are dispositioned.
 - **ux_analyst** (claude/sonnet): the recorded contribution MATCHES the scope. It covers F1–F4, `-p/--preview`, `--seed`, E1–E7, the selection actions, French labels, read-only-until-Confirmer and specs-first order.
 - **ui_designer** (claude/sonnet): the recorded contribution MATCHES the scope and the code. It covers the wireframe, timeline, thumbnails, AC-1..AC-10 and E1–E7/exit codes. The AC mapping and E-state enumeration it flagged are closed by P2 and AC-S3.
 - **spec_specialist** (claude/sonnet): recorded. The task block passes R-OG-81.2, and the P2 verbatim contract is implementation-precise. Specs-first order matches the request.
 - **analyst, architect, developer, tester, documentalist** (reused recorded input): the requirements sets, module layout, feasibility, test strategy and doc structure are consistent. No contradiction was found.
 - **dba_dwh_specialist** (vibe/mistral-large-4-0): no impact. There is no database, warehouse or pipeline. Only local files are involved: versioned `.kdenlive` projects and the pre-existing `retag_backup.json`. A sidecar JSON is deferred under D5. Recorded without a subagent, as the dev phase allows.
 - **itso** (claude/sonnet): no impact. This is a single-user local tool. tkinter is in-process, so there is no network listener. There are no secrets and no new third-party service. Subprocess calls use list-form arguments without a shell. The thumbnail temp dir is outside the rush folder (D5, AC-P5). Recorded without a subagent.
-- **operator_delegate**: no impact. No operator-delegated decision remains open.
+- **operator_delegate** (vibe/mistral-large-4-0): no impact. No operator-delegated decision remains open.
 
 ## Reservations (dev phase, non-blocking)
 
-- **RS-1:** The console role files are unreadable in the sandbox. The owner is the console. Reopen the item if they become readable and contradict the plan.
+- **RS-1:** `/mnt/c/DEV/AcpGenerator/agents/team_lead.md` was readable this step, so the earlier "all unreadable" finding no longer holds in full. Earlier waves took the other roles' rules from the run brief. The owner is the console. Reopen the item if a role file contradicts a recorded contribution.
 - **RS-2:** The `--player` reading of "la commande de l'interface" is deferred. Reopen it if the operator wants in-UI player selection.
 
 ## For the operator to ratify or authorize
@@ -326,7 +323,7 @@ Both tasks edit this one file, so P4 must run after P3. `depends_on` enforces th
 5. **D3:** `--seed` optional, with default `None` so v1.0 random behavior is preserved.
 6. **AC-S3 archival choice:** archive the wave-1 role reports under `docs/tasks/`, or accept `docs/spec-v1.1.0.md` as the canonical contract.
 
-No material decision or required-role gap remains unresolved. The draft plan is unchanged apart from the stripped transcript and this step's re-verification.
+No material decision or required-role gap remains unresolved.
 
 **Consulted** (recorded answers reused from `docs/tasks/run-e3e23116f488-decisions.md`; no new question asked this attempt):
 - team_lead: is the plan READY? → Yes, ok=true, zero blocking items, D1 tkinter endorsed.
