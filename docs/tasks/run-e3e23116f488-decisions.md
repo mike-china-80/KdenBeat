@@ -65,3 +65,14 @@
   Answer: PASS on every clause (single fenced block; id/depends_on/files on P1-P6; six id-headed sections; shared-files section naming auto_beat.py). P2 must contain verbatim F1-F4 (5 fields each), E1-E7 (exact message + D7 exit code each), and a 10-row AC-1..AC-10 -> AC-P1..P5 mapping that is a total function surjective onto AC-P1..P5; AC-S3 fails references-only content.
 - Question: With wave-1 scope checks passing and corrections applied, is the plan ready and what must the operator ratify? (team_lead, wave 2)
   Answer: READY for operator approval with ok=true and zero remaining blocking items; operator ratifies six items: D1 interface, D2 'commande' reading, scope exclusions, French docs, --seed default None, AC-S3 archival choice; E7/headless exit-3 covered by D7 + AC-P + AC-T2/T3; strip the residual transcript at save time.
+
+## Questions to the Project Lead: plan-review
+
+- Question: team_lead: is the draft plan ready for operator approval, does it pass R-OG-81.2, and which disagreements need reconciliation?
+  Answer: ok=true, READY; R-OG-81.2 PASS on all clauses (one acp-tasks block, id/depends_on/files on P1-P6, six id-headed sections 1:1, shared file auto_beat.py named); D1 reconciled to tkinter; six operator ratification items listed.
+- Question: ux_analyst: does your recorded contribution match the task scope?
+  Answer: MATCH — F1-F4, E1-E7, --preview/--seed, French labels, read-only-until-Confirmer, specs-first ordering cover every scope element; advisories dispositioned by D2/D3/AC-S3.
+- Question: ui_designer: does your recorded contribution match the task scope and the code?
+  Answer: MATCH — wireframe, labels, timeline Canvas, 160x90 thumbnails, AC-1..AC-10, E1-E7/exit codes in scope and consistent with D1/D2/D5/D7; len(shots)==len(cuts)-1 and all cited line refs verified against auto_beat.py.
+- Question: spec_specialist: does the task declaration pass R-OG-81.2 and is the P2 contract implementation-precise?
+  Answer: PASS on every R-OG-81.2 clause (programmatic check; reject condition not triggered); P2 verbatim F1-F4/E1-E7/10-row surjective AC mapping and AC-S3 anti-reference wording are implementation-precise; specs-first ordering matches the request.
