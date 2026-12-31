@@ -13,3 +13,16 @@
   Answer: No sidecar in v1.1.0; preview is read-only until Confirmer, thumbnails only in a temp dir (architect, documentalist, D5).
 - Question: Test strategy given the repo has no tests?
   Answer: pytest pure-function + CLI subprocess tests in tests/, dev-only requirements-dev.txt, requirements.txt unchanged; counts recorded only from real run output (tester, developer).
+
+## Questions to the Project Lead: plan-review
+
+- Question: Is the draft plan correct and what blocks approval? (team_lead, wave 1)
+  Answer: Approve with corrections; sole blocking item: acp-tasks block uses 'owns' where R-OG-81.2 requires 'files'; also clean the embedded transcript, record team_lead endorsement of D1 tkinter over the rendered-video lean, and log the 'commande de l'interface' alternative reading as an operator question.
+- Question: Does the UX Analyst's recorded contribution match the task scope? (ux_analyst, wave 1)
+  Answer: Yes — preview of the choose_shots result, launch command via -p/--preview, selection actions, specs-first ordering all covered; advisories only: ambiguity of 'la commande de l'interface' and F1-F4/E1-E7 defined by reference (closed by D2 + AC-S3).
+- Question: Does the UI Designer's recorded contribution match the task scope? (ui_designer, wave 1)
+  Answer: Yes — wireframe/labels/thumbnails/E-codes consistent with D1/D2/D5/D7 and with the code (len(shots)==len(cuts)-1); advisories: AC-1..AC-10 unmapped to AC-P1..P5 and E1-E7 not enumerated (closed by the P2 mapping table + AC-S3).
+- Question: What must P2 contain to make F1-F4/E1-E7/AC-1..AC-10 enforceable, and does the corrected acp-tasks block pass R-OG-81.2? (spec_specialist, wave 2)
+  Answer: P2 must contain verbatim F1-F4, E1-E7 with exit codes, and a complete injective AC-1..AC-10→AC-P1..P5 mapping, enforced by new check AC-S3; corrected 'files' block passes R-OG-81.2 (single block, all keys present, serial shared file declared).
+- Question: With corrections (a)-(e) applied, is the plan ready for operator approval, and what must the operator ratify? (team_lead, wave 2)
+  Answer: Yes — ready with zero remaining blocking items; operator ratifies five items: D1 interface, D2 'commande' reading, scope exclusions, French docs, --seed default None.
