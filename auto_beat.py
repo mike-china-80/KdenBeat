@@ -230,9 +230,13 @@ def output_path_for(folder, output):
 def write_project(output_path, music_path, catalog, cuts, audio_duration, transitions, shots=None):
     """Writes a project in Kdenlive format (document 1.1): 1 video track, 1 music track.
 
-    shots: list of (video index, start in seconds), one per cut interval, as
-    returned by compute_shots; computed here when None. An entry that is None
-    is an excluded shot: its interval stays empty.
+    shots: one entry per cut interval, as returned by compute_shots when None.
+    An entry is (video index, start in seconds) — legacy 2-tuple — or
+    (video index, start in seconds, duration override) as returned by the
+    preview (D4). An entry that is None is an excluded shot: its interval
+    stays empty. An override is honored up to the following excluded slots
+    (never across a kept shot); a shortened shot leaves a <blank>, and the
+    clip length itself is clamped to the source video.
     """
     total = sec_to_frames(audio_duration)
     sequence = "{%s}" % uuid.uuid4()
@@ -290,13 +294,24 @@ def write_project(output_path, music_path, catalog, cuts, audio_duration, transi
     if shots is None:
         shots = compute_shots(catalog, durations)
     placed = []
-    for slot, (shot_duration, shot) in enumerate(zip(durations, shots)):
+    for slot, (slot_duration, shot) in enumerate(zip(durations, shots)):
         if shot is None:
             placed.append(None)
             continue
-        idx, start_sec = shot
+        # D4: 3-tuples carry a duration override, legacy 2-tuples use the cut interval
+        if len(shot) == 3:
+            idx, start_sec, override = shot
+        else:
+            idx, start_sec, override = shot[0], shot[1], None
         chain, frames, number = videos[idx]
-        length = sec_to_frames(shot_duration)
+        # D2: an override may fill the following excluded slots, never a kept one
+        allowed = slot_duration
+        following = slot + 1
+        while following < len(shots) and shots[following] is None:
+            allowed += durations[following]
+            following += 1
+        length_sec = slot_duration if override is None else min(override, allowed)
+        length = min(sec_to_frames(length_sec), frames)  # clamp the length, not only start
         start = max(0, min(sec_to_frames(start_sec), frames - length))
         placed.append({"chain": chain, "number": number, "frames": frames,
                        "start": start, "end": start + length - 1,

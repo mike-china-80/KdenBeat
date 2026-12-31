@@ -22,6 +22,9 @@ THUMBNAIL_TIMEOUT = 60    # seconds, per ffmpeg call
 THUMBNAIL_POLL_MS = 50    # UI-thread polling interval for thumbnail jobs
 PLAYBACK_POLL_MS = 200    # UI-thread polling interval for running players
 PLAYBACK_TIMEOUT = 120    # seconds, per ffmpeg excerpt cut (fallback player)
+MIN_DURATION = 0.5         # seconds, shortest shot allowed by the resize controls
+RESIZE_STEP = 0.5          # seconds, one « − »/« + » press
+RESIZE_STEP_LABEL = f"{RESIZE_STEP:.1f}".replace(".", ",") + " s"  # French label: 0,5 s
 
 
 def display_available():
@@ -113,6 +116,30 @@ def terminate_process(process):
         process.kill()
 
 
+class ToolTip:
+    """Small hover tooltip (used for the « − »/« + » resize buttons)."""
+
+    def __init__(self, widget, text):
+        self.widget, self.text = widget, text
+        self.tip = None
+        widget.bind("<Enter>", self.show)
+        widget.bind("<Leave>", self.hide)
+
+    def show(self, _event=None):
+        if self.tip is not None:
+            return
+        tip = tk.Toplevel(self.widget)
+        tip.wm_overrideredirect(True)
+        tip.wm_geometry(f"+{self.widget.winfo_rootx() + 20}+{self.widget.winfo_rooty() + 10}")
+        tk.Label(tip, text=self.text, background="#ffffe0", relief="solid", borderwidth=1).pack()
+        self.tip = tip
+
+    def hide(self, _event=None):
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None
+
+
 class PreviewWindow:
     """The window: timeline, scrolling list of shot cards, action bar."""
 
@@ -186,22 +213,34 @@ class PreviewWindow:
         status.pack(side="left")
         buttons = ttk.Frame(card)
         buttons.pack(side="right")
-        # Tab order is authored explicitly: widgets are created in the order they receive Tab.
-        play = ttk.Button(buttons,
-                          text=PLAY if self.play_available else PLAYER_UNAVAILABLE,
-                          command=lambda i=index: self.toggle_play(i))
-        if not self.play_available:
-            play.state(["disabled"])
-        play.pack(side="left", padx=2)
+        resize = ttk.Frame(card)
+        resize.pack(side="right", padx=4)
+        # Tab order is authored explicitly (D5): widgets are created in the order they receive Tab:
+        # Garder → Exclure → Remplacer → Lire → − → durée → +, then the action bar.
         keep = ttk.Button(buttons, text="Garder", command=lambda i=index: self.keep(i))
         keep.pack(side="left", padx=2)
         exclude = ttk.Button(buttons, text="Exclure", command=lambda i=index: self.exclude(i))
         exclude.pack(side="left", padx=2)
         replace = ttk.Button(buttons, text="Remplacer", command=lambda i=index: self.replace(i))
         replace.pack(side="left", padx=2)
-        self.tab_order.extend([play, keep, exclude, replace])
+        play = ttk.Button(buttons,
+                          text=PLAY if self.play_available else PLAYER_UNAVAILABLE,
+                          command=lambda i=index: self.toggle_play(i))
+        if not self.play_available:
+            play.state(["disabled"])
+        play.pack(side="left", padx=2)
+        minus = ttk.Button(resize, text="−", width=3, command=lambda i=index: self.shrink(i))
+        minus.pack(side="left")
+        ToolTip(minus, f"Réduire de {RESIZE_STEP_LABEL}")
+        duration = ttk.Label(resize, width=10, anchor="center")
+        duration.pack(side="left", padx=2)
+        plus = ttk.Button(resize, text="+", width=3, command=lambda i=index: self.lengthen(i))
+        plus.pack(side="left")
+        ToolTip(plus, f"Allonger de {RESIZE_STEP_LABEL}")
+        self.tab_order.extend([keep, exclude, replace, play, minus, duration, plus])
         return {"frame": card, "thumbnail": thumbnail, "info": info, "status": status,
-                "play": play, "keep": keep, "exclude": exclude, "replace": replace}
+                "play": play, "keep": keep, "exclude": exclude, "replace": replace,
+                "minus": minus, "duration": duration, "plus": plus}
 
     def build_actions(self):
         bar = ttk.Frame(self.root, padding=6)
@@ -319,6 +358,23 @@ class PreviewWindow:
             f"Entrée {format_time(start)}  Sortie {format_time(end)}\n"
             f"Position {format_time(self.cuts[index])}  Durée {self.durations[index]:.1f} s"))
         card["status"].configure(text=KEPT if self.kept[index] else EXCLUDED)
+        self.update_resize_controls(index)
+
+    def update_resize_controls(self, index):
+        """Refreshes the « − / durée / + » controls: disabled at the bounds or when excluded.
+
+        A disabled control still conveys its state by text, not by color alone
+        (spec F2): the duration label carries the (min)/(max)/(exclu) marker.
+        """
+        card = self.cards[index]
+        duration = self.durations[index]
+        at_min = duration <= MIN_DURATION + 1e-9
+        at_max = duration >= self.max_duration(index) - 1e-9
+        for button, blocked in ((card["minus"], at_min), (card["plus"], at_max)):
+            button.state(["disabled"] if not self.kept[index] or blocked else ["!disabled"])
+        marker = ("(exclu)" if not self.kept[index]
+                  else "(max)" if at_max else "(min)" if at_min else "")
+        card["duration"].configure(text=f"{duration:.1f} s {marker}".strip())
 
     def refresh_all(self):
         for index in range(len(self.shots)):
@@ -326,7 +382,8 @@ class PreviewWindow:
         self.draw_timeline()
         self.refresh_play_buttons()
         count = sum(self.kept)
-        self.summary.configure(text=f"{count} plan(s) gardé(s) sur {len(self.shots)}")
+        total = sum(d for d, kept in zip(self.durations, self.kept) if kept)
+        self.summary.configure(text=f"{count} plan(s) gardé(s) sur {len(self.shots)} — {total:.1f} s")
         self.confirm_button.state(["!disabled"] if count else ["disabled"])
 
     def draw_timeline(self):
@@ -349,11 +406,52 @@ class PreviewWindow:
         for cut in self.cuts:
             canvas.create_line(cut * scale, 14, cut * scale, 64, fill="red")
 
+    # ---- per-shot duration (D2: cuts stay on the beat grid, the duration is overridden)
+    def cut_duration(self, index):
+        """Duration of the slot on the beat grid: the default before any override."""
+        return self.cuts[index + 1] - self.cuts[index]
+
+    def slot_max(self, index):
+        """A lengthened shot may fill the following excluded slots, never a kept one (D2)."""
+        allowed = self.cut_duration(index)
+        following = index + 1
+        while following < len(self.shots) and not self.kept[following]:
+            allowed += self.cut_duration(following)
+            following += 1
+        return allowed
+
+    def source_max(self, index):
+        """Longest excerpt the source video can still provide (0.5 s margin)."""
+        video, start = self.shots[index]
+        return max(MIN_DURATION, self.catalog[video]["duration"] - start - 0.5)
+
+    def max_duration(self, index):
+        return min(self.slot_max(index), self.source_max(index))
+
+    def clamp_duration(self, index, value):
+        return max(MIN_DURATION, min(value, self.max_duration(index)))
+
+    def shrink(self, index):
+        self.resize(index, -RESIZE_STEP)
+
+    def lengthen(self, index):
+        self.resize(index, RESIZE_STEP)
+
+    def resize(self, index, delta):
+        """Allonger/réduire one shot by delta seconds, clamped to [0.5 s, max] (D2)."""
+        if not self.kept[index]:  # excluded shots are not resizable
+            return
+        if index == self.playing:  # any state change on the playing card stops playback
+            self.stop_playback()
+        self.durations[index] = self.clamp_duration(index, self.durations[index] + delta)
+        self.refresh_all()
+
     # ---- actions ------------------------------------------------------
     def keep(self, index):
         if index == self.playing:  # any state change on the playing card stops playback
             self.stop_playback()
         self.kept[index] = True
+        self.durations[index] = self.cut_duration(index)  # Garder resets the override (D2)
         self.refresh_all()
 
     def exclude(self, index):
@@ -365,6 +463,8 @@ class PreviewWindow:
     def replace(self, index):
         self.stop_playback()
         self.shots[index] = self.reroll(self.shots, index)
+        # the current duration is kept, re-clamped against the new source (D2)
+        self.durations[index] = self.clamp_duration(index, self.durations[index])
         self.load_thumbnails([index])
         self.refresh_all()
 
@@ -372,13 +472,16 @@ class PreviewWindow:
         self.stop_playback()
         self.shots = list(self.regenerate())
         self.kept = [True] * len(self.shots)
+        self.durations = [self.cut_duration(i) for i in range(len(self.shots))]  # overrides reset
         self.load_thumbnails(range(len(self.shots)))
         self.refresh_all()
 
     def confirm(self):
         if not any(self.kept):
             return
-        self.result = [shot if kept else None for shot, kept in zip(self.shots, self.kept)]
+        # D4: (video index, start, duration) per kept shot, None per excluded one
+        self.result = [(shot[0], shot[1], self.durations[i]) if self.kept[i] else None
+                       for i, shot in enumerate(self.shots)]
         self.close()
 
     def cancel(self):
@@ -416,8 +519,9 @@ def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerat
         ffplay: ffplay executable used for playback; resolved from the PATH when None.
 
     Returns:
-        A list aligned with the shots, with None for each excluded shot, or
-        None when cancelled (or the window was closed).
+        A list aligned with the shots, with (video index, start, duration)
+        for each kept shot and None for each excluded shot (D4), or None
+        when cancelled (or the window was closed).
     """
     thumb_dir = tempfile.mkdtemp(prefix="montage_beat_preview_")
     try:

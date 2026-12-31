@@ -31,6 +31,7 @@ def make_window(tmp_path, ffplay="ffplay", ffmpeg="ffmpeg", shots=None):
     """Builds a PreviewWindow with tkinter/ttk and the thread pool mocked out."""
     ttk_mock = mock.MagicMock()
     ttk_mock.Button.side_effect = lambda *a, **k: mock.MagicMock(name=f"button:{k.get('text')}")
+    ttk_mock.Label.side_effect = lambda *a, **k: mock.MagicMock(name="label")  # one mock per call
     root = mock.MagicMock()
     root.after.side_effect = lambda ms, cb: f"after:{ms}"
     pool = mock.MagicMock()
@@ -280,7 +281,7 @@ def test_play_button_disabled_with_french_note_when_no_player(tmp_path):
         assert window.play_available is False
         play = window.cards[0]["play"]
         play.state.assert_called_once_with(["disabled"])
-        assert play is window.tab_order[0]
+        assert play is window.tab_order[3]  # Garder → Exclure → Remplacer → Lire (D5)
         # the disabled state is conveyed by its text, not by color alone (F2)
         texts = [c.kwargs.get("text") for c in window.mock_ttk.Button.call_args_list]
         assert preview_ui.PLAYER_UNAVAILABLE in texts
@@ -359,7 +360,7 @@ def test_terminate_process_kills_on_ignored_terminate():
 def test_confirm_and_cancel_close_safely(tmp_path):
     window, root, pool = make_window(tmp_path)
     window.confirm()
-    assert window.result == list(SHOTS)
+    assert window.result == [(0, 0.0, 2.0), (1, 2.0, 3.0)]  # D4: (idx, start, duration)
     pool.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
     window2, root2, _ = make_window(tmp_path)
     window2.cancel()
@@ -372,9 +373,109 @@ def test_confirm_and_cancel_close_safely(tmp_path):
 def test_card_dict_census_and_authored_tab_order(tmp_path):
     window, _, _ = make_window(tmp_path)
     for card in window.cards:
-        assert set(card) == {"frame", "thumbnail", "info", "status",
-                             "play", "keep", "exclude", "replace"}
-    assert window.tab_order[:4] == [window.cards[0]["play"], window.cards[0]["keep"],
-                                   window.cards[0]["exclude"], window.cards[0]["replace"]]
+        assert set(card) == {"frame", "thumbnail", "info", "status", "play", "keep",
+                             "exclude", "replace", "minus", "duration", "plus"}
+    # D5 authored tab order: Garder → Exclure → Remplacer → Lire → − → durée → +
+    assert window.tab_order[:7] == [window.cards[0]["keep"], window.cards[0]["exclude"],
+                                   window.cards[0]["replace"], window.cards[0]["play"],
+                                   window.cards[0]["minus"], window.cards[0]["duration"],
+                                   window.cards[0]["plus"]]
     # durations are single-sourced: the timeline reads the same list as the info line
     assert window.durations == [2.0, 3.0]
+
+
+# ---- AC-P3-1: per-shot duration controls (allonger/réduire) -------------
+
+def test_resize_clamps_to_bounds_and_disables_buttons(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    assert window.durations == [2.0, 3.0]
+    window.lengthen(0)  # already at the slot max (next shot kept): capped, no change
+    assert window.durations[0] == 2.0
+    window.cards[0]["plus"].state.assert_called_with(["disabled"])
+    for _ in range(4):
+        window.shrink(0)
+    assert window.durations[0] == 0.5  # 0.5 s minimum
+    window.shrink(0)  # capped at the minimum
+    assert window.durations[0] == 0.5
+    window.cards[0]["minus"].state.assert_called_with(["disabled"])
+    window.cards[0]["plus"].state.assert_called_with(["!disabled"])
+    # the disabled state is conveyed by text, not by color alone (F2)
+    text = window.cards[0]["duration"].configure.call_args.kwargs["text"]
+    assert "0.5 s" in text and "(min)" in text
+
+
+def test_resize_disabled_and_marked_by_text_when_excluded(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.exclude(0)
+    window.cards[0]["minus"].state.assert_called_with(["disabled"])
+    window.cards[0]["plus"].state.assert_called_with(["disabled"])
+    text = window.cards[0]["duration"].configure.call_args.kwargs["text"]
+    assert "(exclu)" in text
+    window.shrink(0)  # excluded shots are not resizable
+    assert window.durations[0] == 2.0
+
+
+def test_keep_after_exclude_resets_override_to_cut_interval(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.shrink(0)
+    assert window.durations[0] == 1.5
+    window.exclude(0)
+    window.keep(0)
+    assert window.durations[0] == 2.0  # back to the cut interval (D2)
+
+
+def test_regenerate_all_resets_all_overrides(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.shrink(0)
+    window.shrink(1)
+    window.regenerate_all()
+    assert window.durations == [2.0, 3.0]
+
+
+def test_replace_reclamps_duration_against_new_source(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.exclude(1)                 # shot 0 may then fill both slots: max 5.0 s
+    window.resize(0, 10.0)           # capped at 5.0 s
+    assert window.durations[0] == 5.0
+    window.reroll = lambda current, i: (0, 9.0)  # new source: only 0.5 s left in it
+    window.replace(0)
+    assert window.durations[0] == 0.5  # re-clamped against the new source (D2)
+
+
+def test_resize_on_playing_card_stops_playback(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    process = running_process()
+    window.players[0] = process
+    window.playing = 0
+    window.shrink(0)
+    process.terminate.assert_called_once()
+    assert window.playing is None
+
+
+def test_timeline_width_and_summary_follow_override(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.shrink(0)  # 2.0 -> 1.5 s
+    scale = (preview_ui.TIMELINE_WIDTH - 2) / 5.0
+    rects = [c.args for c in window.timeline.create_rectangle.call_args_list]
+    last_first_shot = [r for r in rects if r[0] == 0][-1]  # the latest redraw
+    assert abs(last_first_shot[2] - 1.5 * scale) < 1e-9  # right edge follows the override
+    text = window.summary.configure.call_args.kwargs["text"]
+    assert "2 plan(s) gardé(s) sur 2" in text and "4.5 s" in text  # kept total: 1.5 + 3.0
+
+
+def test_playback_uses_current_effective_duration(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.shrink(0)  # 2.0 -> 1.5 s
+    with mock.patch.object(preview_ui.subprocess, "Popen") as popen:
+        popen.return_value = running_process()
+        window.toggle_play(0)
+        cmd = popen.call_args.args[0]
+        assert cmd[cmd.index("-t") + 1] == "1.500"  # -t composes with the override
+
+
+def test_confirm_returns_idx_start_duration_per_kept_shot(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.shrink(0)   # 2.0 -> 1.5 s
+    window.exclude(1)
+    window.confirm()
+    assert window.result == [(0, 0.0, 1.5), None]  # D4 contract
