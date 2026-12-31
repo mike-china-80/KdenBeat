@@ -184,3 +184,109 @@ def test_generate_preview_confirm_writes_project(tmp_path):
         assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", preview=True, seed=1) == 0
         write.assert_called_once()
         assert write.call_args.args[-1][1] is None
+
+
+def make_video_folder(tmp_path, names=("a.MP4", "b.MP4")):
+    for name in names:
+        (tmp_path / name).write_text("")
+    (tmp_path / "m.mp3").write_text("")
+
+
+def analysis_patches(find_return=(20.0, [2.0, 5.0, 9.0]), find_side_effect=None):
+    return (mock.patch.object(auto_beat, "creation_date", return_value=""),
+            mock.patch.object(auto_beat, "analyze_beats",
+                              return_value=([0.0, 3.0, 6.0], 6.0, [0.0, 1.0])),
+            mock.patch.object(auto_beat, "find_action_moments",
+                              return_value=find_return, side_effect=find_side_effect),
+            mock.patch.object(auto_beat, "choose_transitions", return_value=[(0, None)]))
+
+
+def test_resolve_binary_rejects_relative_results():
+    with mock.patch.object(auto_beat.shutil, "which", return_value="ffplay"):
+        assert auto_beat.resolve_binary("ffplay", "FALLBACK") == "FALLBACK"
+    with mock.patch.object(auto_beat.shutil, "which", return_value="/usr/bin/ffplay"):
+        assert auto_beat.resolve_binary("ffplay", "FALLBACK") == "/usr/bin/ffplay"
+    with mock.patch.object(auto_beat.shutil, "which", return_value=None):
+        assert auto_beat.resolve_binary("ffplay", "FALLBACK") == "FALLBACK"
+
+
+def test_generate_interrupt_returns_130_cancels_pool_and_writes_nothing(tmp_path, capsys):
+    make_video_folder(tmp_path)
+    shutdown_calls = []
+    real_pool_cls = auto_beat.ThreadPoolExecutor
+
+    class SpyPool(real_pool_cls):
+        def shutdown(self, *args, **kwargs):
+            shutdown_calls.append((args, kwargs))
+            return super().shutdown(*args, **kwargs)
+
+    patches = analysis_patches(find_side_effect=KeyboardInterrupt())
+    with patches[0], patches[1], patches[2], patches[3], \
+         mock.patch.object(auto_beat, "ThreadPoolExecutor", SpyPool), \
+         mock.patch.object(auto_beat, "write_project") as write:
+        assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", seed=1) == 130
+    write.assert_not_called()
+    assert shutdown_calls == [((), {"wait": False, "cancel_futures": True})]
+    assert not list(tmp_path.glob("*.kdenlive"))
+    assert "no project written" in capsys.readouterr().out
+
+
+def test_generate_normal_path_exit0_write_once_ordered_log_seed(tmp_path, capsys):
+    make_video_folder(tmp_path)
+    patches = analysis_patches()
+    with patches[0], patches[1], patches[2], patches[3], \
+         mock.patch.object(auto_beat, "write_project") as write:
+        assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", output="one", seed=7) == 0
+        shots_first = write.call_args.args[-1]
+        write.reset_mock()
+        assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", output="one", seed=7) == 0
+        shots_second = write.call_args.args[-1]
+    assert write.call_count == 1
+    assert shots_first == shots_second  # same seed, same shots
+    out = capsys.readouterr().out
+    assert "Seed: 7" in out
+    assert out.index("Action analyzed (1/2): a.MP4") < out.index("Action analyzed (2/2): b.MP4")
+
+
+def test_write_project_interrupt_leaves_no_kdenlive(tmp_path):
+    catalog = make_catalog(20.0)
+    with mock.patch.object(auto_beat.os, "replace", side_effect=KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            auto_beat.write_project(str(tmp_path / "out.kdenlive"), "m.mp3", catalog,
+                                    [0.0, 2.0, 4.0], 4.0, [(0, None)])
+    assert list(tmp_path.glob("*.kdenlive")) == []
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_write_project_atomic_write_succeeds(tmp_path):
+    catalog = make_catalog(20.0)
+    out = str(tmp_path / "out.kdenlive")
+    auto_beat.write_project(out, "m.mp3", catalog, [0.0, 2.0, 4.0], 4.0, [(0, None)])
+    assert os.path.isfile(out)
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_main_exit_130_flushes_then_hard_exits():
+    with mock.patch.object(auto_beat.sys, "argv", ["auto_beat.py", "-d", "x"]), \
+         mock.patch.object(auto_beat, "generate_kdenlive", return_value=130), \
+         mock.patch.object(auto_beat.sys, "stdout") as stdout, \
+         mock.patch.object(auto_beat.sys, "stderr") as stderr, \
+         mock.patch.object(auto_beat.os, "_exit") as hard_exit, \
+         mock.patch.object(auto_beat.sys, "exit") as soft_exit:
+        hard_exit.side_effect = SystemExit(130)
+        with pytest.raises(SystemExit):
+            auto_beat.main()
+    stdout.flush.assert_called_once()
+    stderr.flush.assert_called_once()
+    hard_exit.assert_called_once_with(130)
+    soft_exit.assert_not_called()
+
+
+def test_main_normal_code_uses_sys_exit():
+    with mock.patch.object(auto_beat.sys, "argv", ["auto_beat.py", "-d", "x"]), \
+         mock.patch.object(auto_beat, "generate_kdenlive", return_value=0), \
+         mock.patch.object(auto_beat.os, "_exit") as hard_exit, \
+         mock.patch.object(auto_beat.sys, "exit") as soft_exit:
+        auto_beat.main()
+    soft_exit.assert_called_once_with(0)
+    hard_exit.assert_not_called()
