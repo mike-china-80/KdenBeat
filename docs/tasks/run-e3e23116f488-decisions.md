@@ -76,3 +76,16 @@
   Answer: MATCH — wireframe, labels, timeline Canvas, 160x90 thumbnails, AC-1..AC-10, E1-E7/exit codes in scope and consistent with D1/D2/D5/D7; len(shots)==len(cuts)-1 and all cited line refs verified against auto_beat.py.
 - Question: spec_specialist: does the task declaration pass R-OG-81.2 and is the P2 contract implementation-precise?
   Answer: PASS on every R-OG-81.2 clause (programmatic check; reject condition not triggered); P2 verbatim F1-F4/E1-E7/10-row surjective AC mapping and AC-S3 anti-reference wording are implementation-precise; specs-first ordering matches the request.
+
+## Questions to the Project Lead: plan-review
+
+- Question: team_lead (wave 1): is the draft plan correct, does it pass R-OG-81.2, which disagreements need reconciliation, and what blocks approval?
+  Answer: READY, zero blocking items; R-OG-81.2 PASS clause-by-clause on the corrected block (owns->files already fixed); endorses D1 tkinter; sole historical blocker fixed; residual transcript under old '## Plan' heading must be stripped at save time (applied in the revised plan); six operator ratification items listed.
+- Question: ux_analyst (wave 1): does your recorded contribution match the task scope?
+  Answer: MATCH — preview of the choose_shots result, -p/--preview launch, selection actions and specs-first ordering all covered; advisories only (commande ambiguity -> D2, --seed -> D3, F1-F4/E1-E7 by reference -> AC-S3); all code facts verified (choose_shots line 141, random.choice line 165, call in write_project line 253, len(shots)==len(cuts)-1).
+- Question: ui_designer (wave 1): does your recorded contribution match the task scope and the code?
+  Answer: MATCH — wireframe, labels, timeline Canvas, 160x90 thumbnails, AC-1..AC-10, E1-E7/exit codes in scope and consistent with D1/D2/D5/D7; len(shots)==len(cuts)-1 and all cited line refs verified against auto_beat.py; advisories closed by the P2 mapping table + AC-S3.
+- Question: spec_specialist (wave 2): does the task declaration pass R-OG-81.2 and is the P2 contract implementation-precise?
+  Answer: PASS on every R-OG-81.2 clause (programmatic: exactly one fenced acp-tasks block, valid JSON, id/depends_on/files on P1-P6, deps resolve, six id-headed sections 1:1, shared file auto_beat.py named, reject condition not triggered); P2 verbatim F1-F4 (5 fields each), E1-E7 (exact message + D7 exit code), 10-row AC-1..AC-10->AC-P1..P5 total mapping surjective onto AC-P1..P5, and AC-S3 anti-reference wording are implementation-precise; specs-first ordering matches the request.
+- Question: team_lead (wave 2): with wave-1 results in, is the revised plan ready and what must the operator ratify?
+  Answer: ok=true, READY for operator approval with zero remaining blocking items; operator ratifies six items: D1 interface, D2 'commande' reading, scope exclusions, French docs, --seed default None, AC-S3 archival choice; E7/headless exit-3 covered by D7 + AC-P + AC-T2/T3; dba_dwh_specialist and itso no-impact confirmations endorsed.
