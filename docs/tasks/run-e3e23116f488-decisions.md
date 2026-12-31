@@ -52,3 +52,16 @@
   Answer: PASS 4/4 clauses (one fenced block; id/depends_on/files on P1-P6; six id-headed sections; shared-files section naming auto_beat.py). P2 must contain verbatim F1-F4 (5 fields each), E1-E7 (message + D7 exit code), injective AC-1..AC-10 -> AC-P1..P5 table; AC-S3 fails references-only content.
 - Question: With wave-1 scope checks passing, is the plan ready and what must the operator ratify? (team_lead, wave 2)
   Answer: READY for operator approval with zero remaining blocking items; operator ratifies six items: D1 interface, D2 'commande' reading, scope exclusions, French docs, --seed default None, AC-S3 archival choice.
+
+## Questions to the Project Lead: plan-review
+
+- Question: Is the draft plan correct, does the acp-tasks block pass R-OG-81.2, and what blocks approval? (team_lead, wave 1)
+  Answer: READY, zero blocking items; R-OG-81.2 PASS clause-by-clause on the corrected block (owns->files already fixed); endorses D1 tkinter; one minor finding: residual transcript at draft lines 7-11 must be stripped at save time.
+- Question: Does the UX Analyst's recorded contribution match the task scope? (ux_analyst, wave 1)
+  Answer: MATCH - preview of the choose_shots result, -p/--preview launch, selection actions and specs-first ordering all covered; advisories only (commande ambiguity -> D2, --seed -> D3, F1-F4/E1-E7 by reference -> AC-S3).
+- Question: Does the UI Designer's recorded contribution match the task scope? (ui_designer, wave 1)
+  Answer: MATCH - wireframe/labels/thumbnails/exit codes consistent with D1/D2/D5/D7 and with the code (len(shots)==len(cuts)-1 verified at auto_beat.py:250-253); advisories AC-1..AC-10 unmapped and E1-E7 not enumerated, closed by the P2 mapping table + AC-S3.
+- Question: Does the corrected acp-tasks block pass R-OG-81.2 and what must P2 contain verbatim? (spec_specialist, wave 2)
+  Answer: PASS on every clause (single fenced block; id/depends_on/files on P1-P6; six id-headed sections; shared-files section naming auto_beat.py). P2 must contain verbatim F1-F4 (5 fields each), E1-E7 (exact message + D7 exit code each), and a 10-row AC-1..AC-10 -> AC-P1..P5 mapping that is a total function surjective onto AC-P1..P5; AC-S3 fails references-only content.
+- Question: With wave-1 scope checks passing and corrections applied, is the plan ready and what must the operator ratify? (team_lead, wave 2)
+  Answer: READY for operator approval with ok=true and zero remaining blocking items; operator ratifies six items: D1 interface, D2 'commande' reading, scope exclusions, French docs, --seed default None, AC-S3 archival choice; E7/headless exit-3 covered by D7 + AC-P + AC-T2/T3; strip the residual transcript at save time.
