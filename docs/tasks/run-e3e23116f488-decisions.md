@@ -281,3 +281,8 @@
   Answer: MATCH. len(shots)==len(cuts)-1 verified; advisories closed by the P2 mapping table and AC-S3 (recorded answer reused).
 - Question: spec_specialist: does the acp-tasks block pass R-OG-81.2?
   Answer: PASS on every clause, with auto_beat.py named as the serial shared file (recorded answer reused).
+
+## Questions to the Project Lead: plan-review
+
+- Question: Le brouillon et les consultations enregistrées restent-ils valides après relecture du code d'auto_beat.py?
+  Answer: Oui. Les références de code sont exactes, tkinter reste le choix, le bloc acp-tasks passe R-OG-81.2, aucun écart de rôle UX/UI avec la portée.
