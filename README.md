@@ -58,6 +58,8 @@ Le code est dans [auto_beat.py](auto_beat.py). Le dossier, la musique et la sort
 | `-d`, `--dir` | dossier des rushs GoPro, sans les sous-dossiers | `C:\202612_ski` |
 | `-m`, `--music` | nom du MP3 dans ce dossier, ou chemin complet | `Kaiser Chiefs - Na Na Na Na Naa (Official Video).mp3` |
 | `-o`, `--output` | nom ou chemin complet du projet à créer | `montage_ski_beat_vXX.kdenlive` dans le dossier des rushs |
+| `--seed` | graine entière pour reproduire la sélection des plans | aucune (tirage aléatoire) |
+| `-p`, `--preview` | ouvre la fenêtre d'aperçu des plans avant d'écrire le projet | désactivé |
 
 ```bash
 python auto_beat.py --dir "D:\ski_2027" --music "LonelyBoy.mp3"
@@ -72,6 +74,20 @@ python auto_beat.py --dir "D:\GoPro\ski2024\total" --music "bloc-party-banquet.m
 Un chemin relatif passé à `-o` part du dossier des vidéos (`--dir`), pas du dossier courant : le projet créé est ici `D:\GoPro\ski2024\export\ski2024.kdenlive`.
 
 Chaque génération crée une nouvelle version dans ce dossier (`montage_ski_beat_v01.kdenlive`, `_v02`...), sans écraser les précédentes. Avec `-o`, le dossier de destination est créé au besoin ; si le fichier existe déjà, un numéro de version est ajouté.
+
+### Aperçu des plans (`--preview`)
+Avant d'écrire le projet, tu peux passer en revue les plans sélectionnés dans une fenêtre (tkinter, déjà fourni avec Python, aucune dépendance en plus) :
+
+```bash
+python auto_beat.py --preview
+python auto_beat.py -p --seed 42 --dir "D:\ski_2027" --music "LonelyBoy.mp3"
+```
+
+La fenêtre montre une timeline et une carte par plan (vignette, source, temps d'entrée et de sortie). Pour chaque plan, **Garder**, **Exclure** ou **Remplacer** ; **Tout régénérer** refait un tirage de tous les plans. **Confirmer** écrit le projet avec les seuls plans gardés ; **Annuler** (ou fermer la fenêtre) n'écrit rien. Aucun fichier n'est créé avant la confirmation.
+
+Avec `--seed N`, la sélection est reproductible : la graine est affichée dans la console (`Seed: N`). Sans `--preview` ni `--seed`, le script se comporte comme en 1.0.0. Si aucun affichage ou `tkinter` n'est disponible, le script s'arrête avec le code 3.
+
+Spécifications : [version actuelle 1.0.0](docs/spec-v1.0.0-current.md) et [version 1.1.0](docs/spec-v1.1.0.md). Historique : [CHANGELOG.md](CHANGELOG.md).
 
 ### C. Lancer le script
 1. Place tes fichiers `.MP4` de GoPro et le fichier audio dans `C:\202612_ski`.
