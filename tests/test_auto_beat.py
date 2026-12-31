@@ -172,7 +172,8 @@ def test_generate_preview_cancel_writes_nothing(tmp_path):
 def test_generate_preview_confirm_writes_project(tmp_path):
     (tmp_path / "a.MP4").write_text("")
     (tmp_path / "m.mp3").write_text("")
-    ui = types.SimpleNamespace(show_preview=lambda catalog, cuts, bt, mp, shots, **k: [shots[0], None])
+    ui = types.SimpleNamespace(show_preview=lambda catalog, cuts, bt, mp, shots, **k: [
+        (shots[0][0], shots[0][1], 3.0), None])
     with mock.patch.object(auto_beat, "creation_date", return_value=""), \
          mock.patch.object(auto_beat.shutil, "which", return_value="ffmpeg"), \
          mock.patch.object(auto_beat, "load_preview", return_value=ui), \
@@ -183,7 +184,9 @@ def test_generate_preview_confirm_writes_project(tmp_path):
          mock.patch.object(auto_beat, "write_project") as write:
         assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", preview=True, seed=1) == 0
         write.assert_called_once()
-        assert write.call_args.args[-1][1] is None
+        kept, excluded = write.call_args.args[-1]
+        assert len(kept) == 3 and kept[2] == 3.0  # D4: (idx, start, duration)
+        assert excluded is None
 
 
 def make_video_folder(tmp_path, names=("a.MP4", "b.MP4")):
@@ -290,3 +293,85 @@ def test_main_normal_code_uses_sys_exit():
         auto_beat.main()
     soft_exit.assert_called_once_with(0)
     hard_exit.assert_not_called()
+
+
+# ---- AC-P3-2 / AC-P3-3: duration overrides in the written XML ---------
+
+def parse_project(tmp_path, shots, cuts=(0.0, 2.0, 5.0), audio=5.0, catalog=None, name="out"):
+    """Writes a project with hard cuts and returns the parsed XML root."""
+    import xml.etree.ElementTree as ET
+    catalog = catalog if catalog is not None else make_catalog(20.0)
+    out = str(tmp_path / f"{name}.kdenlive")
+    auto_beat.write_project(out, "m.mp3", catalog, list(cuts), audio,
+                           [(0, None)] * (len(cuts) - 1), shots)
+    return ET.parse(out).getroot()
+
+
+def video_entries(root):
+    """The <entry> clips of track V1 (playlists 2 and 3 of tractor1)."""
+    entries = []
+    for playlist in root.findall(".//playlist"):
+        if playlist.get("id") in ("playlist2", "playlist3"):
+            entries.extend(playlist.findall("entry"))
+    return entries
+
+
+def video_blanks(root):
+    blanks = []
+    for playlist in root.findall(".//playlist"):
+        if playlist.get("id") in ("playlist2", "playlist3"):
+            blanks.extend(playlist.findall("blank"))
+    return blanks
+
+
+def test_write_project_excluded_shot_writes_n_minus_1_clips(tmp_path):
+    root = parse_project(tmp_path, [(0, 0.0), None])  # 2 shots, one excluded
+    assert len(video_entries(root)) == 1
+
+
+def test_write_project_override_frames_match_duration(tmp_path):
+    root = parse_project(tmp_path, [(0, 1.0, 1.5), (0, 3.0, 2.0)])
+    entries = video_entries(root)
+    assert len(entries) == 2
+    for entry, expected in zip(entries, (1.5, 2.0)):
+        frames = int(entry.get("out")) - int(entry.get("in")) + 1
+        assert frames == auto_beat.sec_to_frames(expected)
+
+
+def test_write_project_shortened_shot_leaves_correct_blank(tmp_path):
+    root = parse_project(tmp_path, [(0, 0.0, 1.0), (0, 3.0, 2.0)])
+    # the gap left by the shortened first shot, up to the next cut
+    assert [int(b.get("length")) for b in video_blanks(root)] == [
+        auto_beat.sec_to_frames(2.0) - auto_beat.sec_to_frames(1.0)]
+
+
+def test_write_project_lengthened_into_excluded_slot(tmp_path):
+    root = parse_project(tmp_path, [(0, 0.0, 3.5), None])  # shot 1 excluded: shot 0 may fill it
+    (entry,) = video_entries(root)
+    assert int(entry.get("out")) - int(entry.get("in")) + 1 == auto_beat.sec_to_frames(3.5)
+
+
+def test_write_project_lengthened_past_kept_neighbour_clamped_no_overlap(tmp_path):
+    root = parse_project(tmp_path, [(0, 0.0, 4.5), (0, 3.0, 2.0)])
+    first, second = video_entries(root)
+    # clamped to its own slot: it ends at the next cut, so no overlap with the kept shot
+    assert int(first.get("out")) - int(first.get("in")) + 1 == auto_beat.sec_to_frames(2.0)
+    assert int(first.get("out")) == auto_beat.sec_to_frames(2.0) - 1
+    assert int(second.get("in")) >= 0
+
+
+def test_write_project_clamps_clip_length_to_source(tmp_path):
+    root = parse_project(tmp_path, [(0, 0.0, 30.0)], cuts=(0.0, 10.0), audio=10.0,
+                         catalog=make_catalog(2.0))
+    (entry,) = video_entries(root)
+    frames = auto_beat.sec_to_frames(2.0)
+    assert int(entry.get("in")) == 0
+    assert int(entry.get("out")) == frames - 1  # clamped to the source, not beyond
+
+
+def test_write_project_legacy_2tuple_matches_override_at_slot_duration(tmp_path):
+    legacy = parse_project(tmp_path, [(0, 1.0), (0, 3.0)], name="legacy")
+    explicit = parse_project(tmp_path, [(0, 1.0, 2.0), (0, 3.0, 3.0)], name="explicit")
+    attrs = lambda root: [(e.get("producer"), e.get("in"), e.get("out"))
+                         for e in video_entries(root)]
+    assert attrs(legacy) == attrs(explicit)  # 2-tuples behave exactly as v1.1.0
