@@ -237,3 +237,14 @@
   Answer: MATCH, with len(shots)==len(cuts)-1 verified and advisories closed by the P2 mapping table and AC-S3 (recorded answer reused).
 - Question: spec_specialist: does the acp-tasks block pass R-OG-81.2?
   Answer: PASS on every clause, with auto_beat.py named as the serial shared file (recorded answer reused).
+
+## Questions to the Project Lead: plan-review
+
+- Question: Is the plan READY and does the acp-tasks block pass R-OG-81.2?
+  Answer: Yes, ok=true, zero blocking items, D1 tkinter endorsed (recorded team_lead answer reused).
+- Question: Does the UX Analyst contribution match the task scope?
+  Answer: MATCH (recorded).
+- Question: Does the UI Designer contribution match scope and code?
+  Answer: MATCH (recorded).
+- Question: Does the task declaration satisfy R-OG-81.2?
+  Answer: PASS on every clause (spec_specialist recorded).
