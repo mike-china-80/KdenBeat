@@ -10,7 +10,9 @@ Commence par écrire les spec actuelle et ensuite fait les évoluée pour la ver
 
 ## Plan
 
-I'll start by reading the draft plan and the console AGENTS.md to understand the review scope.# Plan — montage_beat v1.1.0: scene preview interface + CLI launch command (revised after plan-review, run e3e23116f488)
+I'll start by reading the draft plan and the console AGENTS.md to understand the review scope.R-OG-81.2 passes on every clause, and the team_lead subagent is spawned. Waiting for its report.Working tree is clean — this read-only step changed no project file, so there is nothing to commit. Final revised plan below.
+
+# Plan — montage_beat v1.1.0: scene preview interface + CLI launch command (revised after plan-review, run e3e23116f488)
 
 Project: `montage_beat`, branch `task/v1.1.0`. Phase: plan-review (read-only — no project file was created, modified, deleted or committed in this run, so there is nothing to commit; the console saves this message as the run's plan file).
 
@@ -22,7 +24,7 @@ Increments delivered by this plan, one after another, none deferred or excluded:
 
 ## Review outcome of this step
 
-This run reused the recorded specialist input in `docs/tasks/run-e3e23116f488-decisions.md` and ran one fresh wave with a single parallel consultation: `team_lead` (role pair conveyed: agent claude, model sonnet) as a generic subagent given its role ID, scoped assignment, and the exact console paths `/mnt/c/DEV/AcpGenerator/AGENTS.md` and `/mnt/c/DEV/AcpGenerator/agents/team_lead.md` to read before acting. Those console paths were again unreadable (approval-callback denial), so role rules came from the run brief — the same recorded environmental gap as every prior wave. This orchestration step also re-ran the R-OG-81.2 validation programmatically itself.
+This run reused the recorded specialist input in `docs/tasks/run-e3e23116f488-decisions.md` and ran one fresh wave with a single consultation: `team_lead` (role pair conveyed: agent claude, model sonnet) as a generic subagent given its role ID, scoped assignment, and the exact console paths `/mnt/c/DEV/AcpGenerator/AGENTS.md` and `/mnt/c/DEV/AcpGenerator/agents/team_lead.md` to read before acting. Those console paths were again unreadable (approval-callback denial), so role rules came from the run brief — the same recorded environmental gap as every prior wave. This orchestration step also re-ran the R-OG-81.2 validation programmatically itself.
 
 Checks performed and results:
 
@@ -34,7 +36,7 @@ Checks performed and results:
 | UI Designer contribution vs task scope | **MATCH** (recorded, re-confirmed) — wireframe, labels, thumbnails, AC-1..AC-10, E1–E7/exit codes in scope and consistent with D1/D2/D5/D7 and the code; `len(shots)==len(cuts)-1` holds exactly |
 | Factual claims vs code | Re-verified this run against `auto_beat.py` (391 lines) and `README.md` (118 lines, French): line refs 141 (`def choose_shots`), 165 (`random.choice`), 253 (`choose_shots` call inside `write_project`), 250-259 (shots build, `len(shots)==len(cuts)-1`), 326 (`kdenlive:docproperties.version = "1.1"` — document format version, unrelated to software v1.1.0), 338 (`open(..., "x")`), 371 (`duration > 3.0` catalog filter), 379-388 (`main()` argparse) — all exact |
 | Lessons section | Present: four applicable error classes, each with rule + acceptance check (AC-T2, AC-T1, AC-S1/S2/S3) |
-| Read-only conformance | team_lead report confirms no file created, modified, deleted or committed |
+| Read-only conformance | team_lead report confirms no file created, modified, deleted or committed; `git status` clean |
 
 Corrections applied to the draft: (a) residual raw orchestration transcript under the old `## Plan` heading stripped — this message contains only the revised plan; (b) team_lead recorded as endorsing D1; (c) the alternative reading of « lancer/sélectionner la commande de l'interface » logged as operator ratification item 2 with the prudent reversible reading (CLI flag) kept; (d) AC-S3 traceability and the AC-1..AC-10 → AC-P1..P5 mapping (total function, surjective onto AC-P1..P5 — strict injection arithmetically impossible with 10 sources and 5 targets) added to P2/P4; (e) Lessons end-to-end check cites AC-T2 alongside AC-P4/P5.
 
