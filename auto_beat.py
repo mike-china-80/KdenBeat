@@ -6,6 +6,7 @@ import re
 import shutil
 import time
 import subprocess
+import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
@@ -32,7 +33,12 @@ PARALLEL_ANALYSES = 10             # Number of videos analyzed at the same time
 FFMPEG = shutil.which("ffmpeg") or r"C:\Program Files\kdenlive\bin\ffmpeg.exe"
 # =================================================
 
-def analyze_beats(audio_path, beats_per_shot):
+def analyze_beats(audio_path, beats_per_shot, with_beat_times=False):
+    """Detects the cuts of the music.
+
+    Returns (cuts, total duration); with with_beat_times=True, returns
+    (cuts, total duration, beat times) for the timeline grid of the preview.
+    """
     print(f"Analyzing the rhythm of {audio_path}...")
     y, sr = librosa.load(audio_path, sr=None)
     total_duration = librosa.get_duration(y=y, sr=sr)
@@ -46,6 +52,8 @@ def analyze_beats(audio_path, beats_per_shot):
             cuts.append(float(beat_times[i]))
     if total_duration - cuts[-1] > 1.0:
         cuts.append(float(total_duration))
+    if with_beat_times:
+        return cuts, total_duration, [float(t) for t in beat_times]
     return cuts, total_duration
 
 def choose_transitions(audio_path, cuts):
@@ -138,39 +146,57 @@ def chronological_key(path):
     date = creation_date(path)
     return (not date, date, gopro_sort_key(path))
 
-def choose_shots(catalog, shot_durations):
+def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, previous_end):
+    """Picks the (video index, start in seconds) of one shot inside its slice."""
+    slice_length = total / slice_count
+    a, b = slice_index * slice_length, (slice_index + 1) * slice_length
+    candidates = [
+        (idx, t)
+        for idx, item in enumerate(catalog)
+        for t in item["action"]
+        if max(a, previous_end) <= starts[idx] + t < b
+        and t + shot_duration < item["duration"] - 0.5
+    ]
+    if candidates:
+        return random.choice(candidates)
+    # No usable action moment: start of the slice
+    position = max(a, previous_end)
+    idx = max(k for k, d in enumerate(starts) if d <= min(position, total))
+    limit = max(0.0, catalog[idx]["duration"] - shot_duration - 0.5)
+    return idx, min(position - starts[idx], limit)
+
+def catalog_layout(catalog):
+    """Returns (start of each video on the end-to-end footage, total length)."""
+    starts, total = [], 0.0
+    for item in catalog:
+        starts.append(total)
+        total += item["duration"]
+    return starts, total
+
+def compute_shots(catalog, shot_durations):
     """Spreads the shots across all the footage, in chronological order.
 
     The videos are laid end to end, then split into as many slices as there
     are shots; each shot comes from an action moment within its slice.
     Returns a list of (video index, start in seconds).
     """
-    starts, total = [], 0.0
-    for item in catalog:
-        starts.append(total)
-        total += item["duration"]
-
-    slice_length = total / len(shot_durations)
+    starts, total = catalog_layout(catalog)
     shots, previous_end = [], 0.0
     for i, shot_duration in enumerate(shot_durations):
-        a, b = i * slice_length, (i + 1) * slice_length
-        candidates = [
-            (idx, t)
-            for idx, item in enumerate(catalog)
-            for t in item["action"]
-            if max(a, previous_end) <= starts[idx] + t < b
-            and t + shot_duration < item["duration"] - 0.5
-        ]
-        if candidates:
-            idx, t = random.choice(candidates)
-        else:  # No usable action moment: start of the slice
-            position = max(a, previous_end)
-            idx = max(k for k, d in enumerate(starts) if d <= min(position, total))
-            limit = max(0.0, catalog[idx]["duration"] - shot_duration - 0.5)
-            t = min(position - starts[idx], limit)
+        idx, t = pick_shot(catalog, starts, total, i, len(shot_durations), shot_duration, previous_end)
         shots.append((idx, t))
         previous_end = starts[idx] + t + shot_duration
     return shots
+
+def reroll_shot(catalog, shot_durations, shots, index):
+    """Draws a new (video index, start in seconds) for shot `index`, in its own slice."""
+    starts, total = catalog_layout(catalog)
+    previous_end = 0.0
+    if index > 0:
+        idx, t = shots[index - 1]
+        previous_end = starts[idx] + t + shot_durations[index - 1]
+    return pick_shot(catalog, starts, total, index, len(shot_durations),
+                     shot_durations[index], previous_end)
 
 def add_properties(element, values):
     for name, value in values.items():
@@ -194,8 +220,13 @@ def output_path_for(folder, output):
         return next_output_path(os.path.dirname(path), os.path.splitext(os.path.basename(path))[0])
     return path
 
-def write_project(output_path, music_path, catalog, cuts, audio_duration, transitions):
-    """Writes a project in Kdenlive format (document 1.1): 1 video track, 1 music track."""
+def write_project(output_path, music_path, catalog, cuts, audio_duration, transitions, shots=None):
+    """Writes a project in Kdenlive format (document 1.1): 1 video track, 1 music track.
+
+    shots: list of (video index, start in seconds), one per cut interval, as
+    returned by compute_shots; computed here when None. An entry that is None
+    is an excluded shot: its interval stays empty.
+    """
     total = sec_to_frames(audio_duration)
     sequence = "{%s}" % uuid.uuid4()
     mlt = ET.Element("mlt", LC_NUMERIC="C", producer="main_bin", version="7.28.0")
@@ -249,19 +280,28 @@ def write_project(output_path, music_path, catalog, cuts, audio_duration, transi
     # Track V1: the shots, aligned on the cuts (GoPro sound muted)
     positions = [sec_to_frames(c) for c in cuts]
     durations = [(end - start) / FPS for start, end in zip(positions, positions[1:])]
-    shots = []
-    for shot_duration, (idx, start_sec) in zip(durations, choose_shots(catalog, durations)):
+    if shots is None:
+        shots = compute_shots(catalog, durations)
+    placed = []
+    for slot, (shot_duration, shot) in enumerate(zip(durations, shots)):
+        if shot is None:
+            placed.append(None)
+            continue
+        idx, start_sec = shot
         chain, frames, number = videos[idx]
         length = sec_to_frames(shot_duration)
         start = max(0, min(sec_to_frames(start_sec), frames - length))
-        shots.append({"chain": chain, "number": number, "frames": frames,
-                      "start": start, "end": start + length - 1,
-                      "position": positions[len(shots)]})
+        placed.append({"chain": chain, "number": number, "frames": frames,
+                       "start": start, "end": start + length - 1,
+                       "position": positions[slot]})
+    shots = placed
 
     # A mix = the two shots overlap, straddling the cut
     mixes = []
     for i, (duration, pattern) in enumerate(transitions[:len(shots) - 1]):
         outgoing, incoming = shots[i], shots[i + 1]
+        if outgoing is None or incoming is None:
+            continue
         # Limited by the frames available on both sides and by the shot lengths
         half = min(duration // 2, incoming["start"], outgoing["frames"] - 1 - outgoing["end"],
                    (outgoing["end"] - outgoing["start"]) // 3,
@@ -279,6 +319,9 @@ def write_project(output_path, music_path, catalog, cuts, audio_duration, transi
     with_mix = {m[0] for m in mixes}
     active, shot_playlist = 0, []
     for i, shot in enumerate(shots):
+        if shot is None:
+            shot_playlist.append(0)
+            continue
         # The second playlist is only for mixes: after a hard cut, go back to the first
         active = 1 - active if i in with_mix else 0
         if shot["position"] > filled[active]:
@@ -338,24 +381,56 @@ def write_project(output_path, music_path, catalog, cuts, audio_duration, transi
     with open(output_path, "x", encoding="utf-8") as f:  # "x": never overwrite
         f.write(xml_str)
 
-def generate_kdenlive(folder, music, output=None):
+def load_preview():
+    """Imports the preview window lazily, so that tkinter is only needed with --preview.
+
+    Returns the preview_ui module, or None when it or tkinter is unavailable.
+    """
+    try:
+        import preview_ui
+    except ImportError:
+        return None
+    return preview_ui if preview_ui.display_available() else None
+
+def generate_kdenlive(folder, music, output=None, seed=None, preview=False):
+    """Builds the montage; returns the process exit code.
+
+    Soft input errors exit with 0 as in v1.0.0, or 2 with preview.
+    """
+    soft_error = 2 if preview else 0
     folder = os.path.abspath(folder)
     music_path = os.path.join(folder, music)  # A full path is kept as is
     if not os.path.isdir(folder):
         print(f"Folder '{folder}' not found!")
-        return
+        return soft_error
     # set(): on Windows, *.MP4 and *.mp4 match the same files
     videos = sorted(set(glob.glob(os.path.join(folder, "*.MP4")) +
                         glob.glob(os.path.join(folder, "*.mp4"))),
                     key=chronological_key)
     if not videos:
         print("No .MP4 video found in the folder!")
-        return
+        return soft_error
     if not os.path.exists(music_path):
         print(f"Music file '{music_path}' not found!")
-        return
+        return soft_error
+    preview_ui = None
+    if preview:
+        if not shutil.which(FFMPEG):
+            print("ffmpeg not found: install it or add it to the PATH.")
+            return 2
+        preview_ui = load_preview()
+        if preview_ui is None:
+            print("Preview unavailable: no display or tkinter.")
+            return 3
 
-    cuts, audio_duration = analyze_beats(music_path, BEATS_PER_SHOT)
+    if seed is not None:
+        random.seed(seed)
+        print(f"Seed: {seed}")
+
+    cuts, audio_duration, beat_times = analyze_beats(music_path, BEATS_PER_SHOT, with_beat_times=True)
+    if preview and len(cuts) < 2:
+        print("No shot detected: the music is too short.")
+        return 1
     print(f"{len(cuts)-1} rhythmic shots detected over {audio_duration:.1f}s.")
 
     catalog = []
@@ -370,11 +445,25 @@ def generate_kdenlive(folder, music, output=None):
     for v, (duration, action_times) in zip(videos, analyses):
         if duration > 3.0:
             catalog.append({"path": os.path.abspath(v), "duration": duration, "action": action_times})
+    if preview and not catalog:
+        print("No usable video: every video is 3.0s or shorter.")
+        return 1
 
     transitions = choose_transitions(music_path, cuts) if TRANSITIONS else []
+    shots = None
+    if preview:
+        durations = [(sec_to_frames(b) - sec_to_frames(a)) / FPS for a, b in zip(cuts, cuts[1:])]
+        shots = preview_ui.show_preview(
+            catalog, cuts, beat_times, music_path, compute_shots(catalog, durations),
+            reroll=lambda current, i: reroll_shot(catalog, durations, current, i),
+            regenerate=lambda: compute_shots(catalog, durations),
+            ffmpeg=FFMPEG)
+        if shots is None:  # Cancelled: nothing is written
+            return 0
     output_path = output_path_for(folder, output)
-    write_project(output_path, music_path, catalog, cuts, audio_duration, transitions)
+    write_project(output_path, music_path, catalog, cuts, audio_duration, transitions, shots)
     print(f"\nDone! Open '{output_path}' in Kdenlive.")
+    return 0
 
 def main():
     parser = argparse.ArgumentParser(description="GoPro montage cut on the beat, for Kdenlive.")
@@ -384,8 +473,12 @@ def main():
                         help="MP3 name in that folder, or full path (default: %(default)s)")
     parser.add_argument("-o", "--output",
                         help="project name or full path (default: numbered in the video folder)")
+    parser.add_argument("--seed", type=int,
+                        help="random seed, to reproduce the shot selection")
+    parser.add_argument("-p", "--preview", action="store_true",
+                        help="open the preview window to review the selected shots before writing the project")
     args = parser.parse_args()
-    generate_kdenlive(args.dir, args.music, args.output)
+    sys.exit(generate_kdenlive(args.dir, args.music, args.output, args.seed, args.preview))
 
 if __name__ == "__main__":
     main()
