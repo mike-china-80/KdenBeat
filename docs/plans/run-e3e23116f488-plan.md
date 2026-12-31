@@ -12,7 +12,7 @@ Commence par écrire les spec actuelle et ensuite fait les évoluée pour la ver
 
 # Plan: montage_beat v1.1.0, scene preview and launch command (plan-review, run e3e23116f488)
 
-Branch `task/v1.1.0`, phase dev. This step is read-only. I changed and committed no project file, and the working tree is clean. The recorded decisions in `docs/tasks/run-e3e23116f488-decisions.md` already cover every consultation of this review. I reused them and spawned no new subagent.
+Branch `task/v1.1.0`, phase dev. This step is read-only: plan mode forbids edits and commits, so no project file changed and the working tree is clean (`git status` is empty). The recorded consultations in `docs/tasks/run-e3e23116f488-decisions.md` already cover every question this review needed. I reused them and spawned no new subagent. I re-checked the draft's code references against `auto_beat.py`, and all of them hold.
 
 ## Request
 
@@ -31,8 +31,8 @@ The plan delivers four increments, one after another. None is deferred or exclud
 | R-OG-81.2 task declaration | PASS. There is exactly one fenced `acp-tasks` JSON block. All six tasks carry `id`, `depends_on` and `files`, and every dependency resolves. Six id-headed prose sections each map to one declared task. The section "Shared files that force serial work" names `auto_beat.py`. |
 | UX Analyst vs task scope | MATCH. F1–F4, `-p/--preview`, `--seed`, E1–E7, the selection actions and the specs-first order cover all four request elements. |
 | UI Designer vs task scope and code | MATCH. The wireframe, timeline, 160×90 thumbnails and Garder/Exclure/Remplacer fit D1, D2, D5 and D7. `len(shots)==len(cuts)-1` holds. |
-| Code references | These are orientation only, because specs pin behavior, not line numbers. `choose_shots` is defined at line 141 and `random.choice` is at 165. `write_project` is defined at 197, and `choose_shots` is called inside it at 253. `open(output_path, "x")` is at 338, the `duration > 3.0` filter at 371 and `main()` at 379. All are recorded as verified in earlier waves. |
-| Disagreements | None remain. D1 is reconciled to tkinter. |
+| Code references | Re-verified in this review. They are orientation only, because specs pin behavior, not line numbers. `choose_shots` is defined at line 141 and `random.choice` is at 165. `write_project` is defined at 197, and `choose_shots` is called inside it at 253. `open(output_path, "x")` is at 338, the `duration > 3.0` filter at 371 and `main()` at 379. |
+| Disagreements | None remain. D1 is reconciled to tkinter. The rendered-video lean noted by team_lead is rejected. |
 | Lessons section | Present, see below. |
 | Models | claude/sonnet: analyst, architect, documentalist, itso, spec_specialist, team_lead, ui_designer, ux_analyst. vibe/mistral-large-4-0: dba_dwh_specialist, developer, operator_delegate, tester. The console spawns one agent per attempt, so the pair is conveyed, not enforced. |
 
@@ -45,17 +45,17 @@ Spec clauses and sources:
   - §3: "Préparation & Utilisation de `auto_beat.py`". It has the parameter table `-d/--dir`, `-m/--music`, `-o/--output`, the defaults, versioned outputs `montage_ski_beat_vXX.kdenlive`, relative `-o` anchored at `--dir`, and never-overwrite.
   - §4: import and render in Kdenlive, with a warning never to export MP4s into the rush folder.
 - **`auto_beat.py`** (about 391 lines). The functions the request touches:
-  - `main()`: argparse with `-d/-m/-o`.
+  - `main()` (line 379): argparse with `-d/-m/-o`.
   - `generate_kdenlive()`:
     - globs top-level `*.MP4` and `*.mp4`;
     - sorts with `chronological_key`, `creation_date` and `gopro_sort_key`;
     - runs `analyze_beats`;
     - runs `find_action_moments` and `read_keyframes` in a ThreadPoolExecutor;
-    - keeps only videos longer than 3 s in the catalog.
+    - keeps only videos longer than 3 s in the catalog (line 371).
   - `choose_transitions`.
-  - `choose_shots(catalog, shot_durations)`. It uses unseeded `random.choice` and is called inside `write_project`.
+  - `choose_shots(catalog, shot_durations)` (line 141). It uses unseeded `random.choice` (line 165) and is called inside `write_project` (line 253).
   - `output_path_for` and `next_output_path`: versioning and never-overwrite.
-  - `write_project`: writes the MLT/Kdenlive XML with `open(..., "x")`. `kdenlive:docproperties.version = "1.1"` is the document format, not the software version.
+  - `write_project` (line 197): writes the MLT/Kdenlive XML with `open(..., "x")` (line 338). `kdenlive:docproperties.version = "1.1"` is the document format, not the software version.
 - **`retag_date.py`** (about 175 lines) is untouched. Its preview-by-default and `--apply` pattern is the house UX precedent.
 - **`requirements.txt`** is fully pinned and has no GUI or test framework. `.gitignore` ignores `__pycache__/`, `.venv/`, `*.mp3`, `.idea/` and `*.iml`.
 - **Facts later steps need:**
@@ -277,7 +277,7 @@ Owner: documentalist and ux_analyst. It depends on P2 and P4.
 - P3 does the pipeline split, `--seed`, the `--preview` flag and the lazy import.
 - P4 does the import call site and the preview invocation in `generate_kdenlive` and `main`.
 
-Both tasks edit this one file, so P4 must run after P3. `depends_on` enforces this, and they cannot run in parallel. All other tasks own disjoint files and may run in parallel once their dependencies are met.
+Both tasks edit this one file, so P4 must run after P3. `depends_on` enforces this, and they cannot run in parallel. All other tasks own disjoint files and may run in parallel once their dependencies are met. P5 and P6 both depend on P4 and touch disjoint files, so they can run in parallel.
 
 ## Acceptance checks (summary)
 
@@ -308,7 +308,7 @@ Both tasks edit this one file, so P4 must run after P3. `depends_on` enforces th
 
 - **RS-1:** The console role files under `/mnt/c/DEV/AcpGenerator/` were unreadable in some earlier sandboxes, so those waves took role rules from the run brief. The owner is the console. Reopen the item if a role file contradicts a recorded contribution.
 - **RS-2:** The `--player` reading of "la commande de l'interface" is deferred. Reopen it if the operator wants in-UI player selection.
-- **RS-3:** This step could write no file, because plan mode was active. The decisions file already carries the prior records, so nothing was lost. The owner is the console.
+- **RS-3:** This step could write and commit no file, because plan mode was active. The decisions file already carries the prior records, so nothing was lost. The owner is the console.
 
 ## For the operator to ratify or authorize
 
