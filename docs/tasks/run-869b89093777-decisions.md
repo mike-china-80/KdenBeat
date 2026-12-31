@@ -35,3 +35,12 @@
   Answer: MATCH item-for-item, no correction; added four clarifications folded into P2/P3: Lire also on excluded cards, +/- on the playing card stops/re-bounds playback at the current effective duration, Garder after Exclure resets the override, Tout regenerer resets all overrides.
 - Question: ui_designer: does the recorded wireframe/widget census match the P2+P3 scope against the actual PreviewWindow?
   Answer: MATCH, no correction; refinements folded into P2/P3: extend the card dict with new widget keys (C1), single-source duration state (G1), explicitly author the tab order per card (G2), disabled +/- controls still convey state by text per spec F2 (G3).
+
+## Questions to the Project Lead: plan-review
+
+- Question: team_lead: verdict on the draft plan, verified recon, R-OG-81.2 compliance, disagreements, gaps G1-G6 and follow-ups?
+  Answer: READY WITH RESERVATIONS — recon verified against code (hang chain :438/:441/:481/:484 exact; start-only clamp at :293 not :284, immaterial; blocking load_thumbnails :138; close() without cancel_futures :224; 33 pytest items statically exact); R-OG-81.2 PASS; gaps mapped to AC-P4-2/AC-P2-4/P3 length clamp/P2 cancel_futures/R2/R3; reservations R1-R4; no operator-blocking questions, role files denied by approval callback, fallback used.
+- Question: ux_analyst: does the recorded contribution (flow contract C1-C6, rejected cut-moving variant, D2 ruling, four clarifications) match the operator request scope?
+  Answer: MATCH item-for-item, no correction; four flow additions folded into P2/P3: any state change on the playing card stops playback, source-video audio documented in README, Lire/Arrêter label on natural excerpt end pinned, no seek/scrub is a deliberate scope exclusion.
+- Question: ui_designer: does the recorded wireframe/widget census match the P2+P3 scope against the actual PreviewWindow?
+  Answer: MATCH, no correction; refinements folded in: card dict extended with new widget keys and existing button keys (C1), single-sourced duration state (G1), explicitly authored tab order (G2), disabled-state text convention stated once and applied uniformly (G3), stop_playback also on replace()/regenerate_all().
