@@ -26,3 +26,12 @@
   Answer: ux_analyst: Yes, matches scope; D2 duration-override ruling confirmed right (beat-grid alignment); added P3 reservations: re-clamp override on Remplacer, optional clamp notice.
 - Question: Does the ui_designer wireframe/widget census match what P2+P3 must add to preview_ui.py?
   Answer: ui_designer: Yes, matches; per-card Lire/Arrêter toggle is the right surface; added reservations: stop_playback() also on replace()/regenerate_all(), new controls join the tab order per F2.
+
+## Questions to the Project Lead: plan-review
+
+- Question: team_lead: verdict on the draft plan, verified recon, R-OG-81.2 compliance, gaps and follow-ups?
+  Answer: READY WITH RESERVATIONS - recon verified against code (hang chain auto_beat.py:438/:441/:481/:484, write_project 'x' :381, start-only clamp :284, blocking load_thumbnails :138, close() without cancel_futures :224, 33 pytest items static); one acp-tasks block, every increment headed by its task id, shared serial files named; gaps G1-G6 mapped to AC-P4-2/AC-P2-4/P3 length clamp/P2 cancel_futures/R2/R3; reservations R1-R4 with owners; role-file reads denied by approval callback, fallback used.
+- Question: ux_analyst: does the recorded contribution (flow contract C1-C6, rejected cut-moving variant, P3 reservations) match the operator request scope?
+  Answer: MATCH item-for-item, no correction; added four clarifications folded into P2/P3: Lire also on excluded cards, +/- on the playing card stops/re-bounds playback at the current effective duration, Garder after Exclure resets the override, Tout regenerer resets all overrides.
+- Question: ui_designer: does the recorded wireframe/widget census match the P2+P3 scope against the actual PreviewWindow?
+  Answer: MATCH, no correction; refinements folded into P2/P3: extend the card dict with new widget keys (C1), single-source duration state (G1), explicitly author the tab order per card (G2), disabled +/- controls still convey state by text per spec F2 (G3).
