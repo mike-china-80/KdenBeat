@@ -11,3 +11,18 @@
   Answer: team_lead ruling (most prudent reversible option): per-shot duration override, cut positions fixed, gap -> blank, overlap only into a following excluded slot else clamped; ux_analyst's cut-moving variant rejected (breaks beat alignment); ui_designer concurred.
 - Question: Is a single acp-tasks block P1..P4 with auto_beat.py/preview_ui.py/tests as named shared files acceptable? Verdict?
   Answer: team_lead: READY — P1 (auto_beat.py) and P2 (preview_ui.py) parallel, P3 after both (shared files), P4 last; no blocking items. Consensus on exit code 130, ffplay-primary playback with temp-mp4 fallback, 0.5 s step / 0.5 s min.
+
+## Questions to the Project Lead: plan-review
+
+- Question: Q1 Is exit code 130 with cancel_futures + flush-then-os._exit(130) the right interrupt contract, and where does spec-v1.1.1 add it?
+  Answer: team_lead: Yes; add the 130 row under both §2.6 (non-preview path runs the same pool) and §2.8 as a new D-row extending D7 (F1 correction applied).
+- Question: Q2 Keep P1||P2 parallel then P3 then P4, or merge P1+P2?
+  Answer: team_lead: Keep the order; merging would couple unrelated fixes and serialize disjoint file sets for no file-safety reason.
+- Question: Q3 Anything missing for 'play the excerpt' (ffplay primary + temp-mp4 fallback, cleanup)?
+  Answer: team_lead: Nothing missing; ffplay -ss/-t/-autoexit with protocol whitelist, single playback, Popen registry terminated on every exit path before shutdown/rmtree; playback bounded to [start, start+dur] composes with P3. ffplay resolution assigned to P1 (F4).
+- Question: Q4 Overall verdict on the draft plan?
+  Answer: team_lead: READY WITH RESERVATIONS — coverage complete, task graph correct, recon verified against code; reservations F1/F4/F5 + itso F-2/F-9 + Python ≥3.9 floor, none blocking phase dev.
+- Question: Do the ux_analyst flow contract C1-C6 and the rejected cut-moving variant match the operator request?
+  Answer: ux_analyst: Yes, matches scope; D2 duration-override ruling confirmed right (beat-grid alignment); added P3 reservations: re-clamp override on Remplacer, optional clamp notice.
+- Question: Does the ui_designer wireframe/widget census match what P2+P3 must add to preview_ui.py?
+  Answer: ui_designer: Yes, matches; per-card Lire/Arrêter toggle is the right surface; added reservations: stop_playback() also on replace()/regenerate_all(), new controls join the tab order per F2.
