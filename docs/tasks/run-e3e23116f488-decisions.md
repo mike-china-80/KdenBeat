@@ -26,3 +26,16 @@
   Answer: P2 must contain verbatim F1-F4, E1-E7 with exit codes, and a complete injective AC-1..AC-10→AC-P1..P5 mapping, enforced by new check AC-S3; corrected 'files' block passes R-OG-81.2 (single block, all keys present, serial shared file declared).
 - Question: With corrections (a)-(e) applied, is the plan ready for operator approval, and what must the operator ratify? (team_lead, wave 2)
   Answer: Yes — ready with zero remaining blocking items; operator ratifies five items: D1 interface, D2 'commande' reading, scope exclusions, French docs, --seed default None.
+
+## Questions to the Project Lead: plan-review
+
+- Question: Is the draft plan correct and what blocks approval? (team_lead, wave 1)
+  Answer: Approve with corrections; sole blocking item was the acp-tasks block using 'owns' instead of 'files' (R-OG-81.2); also remove the embedded transcript, record team_lead endorsement of D1 tkinter, and log the alternative 'commande de l'interface' reading as an operator ratification. With corrections applied: READY, zero remaining blocking items.
+- Question: Does the UX Analyst's recorded contribution match the task scope? (ux_analyst, wave 1)
+  Answer: MATCH - preview of the choose_shots result, -p/--preview launch command, selection actions, and specs-first ordering are all covered; advisories only (commande ambiguity, F1-F4/E1-E7 by reference, --seed beyond literal request), dispositioned by D2/D3/AC-S3.
+- Question: Does the UI Designer's recorded contribution match the task scope? (ui_designer, wave 1)
+  Answer: MATCH - wireframe/labels/thumbnails/exit codes consistent with D1/D2/D5/D7 and with the code (len(shots)==len(cuts)-1); advisories AC-1..AC-10 unmapped and E1-E7 not enumerated, closed by the P2 mapping table + AC-S3.
+- Question: Does the corrected acp-tasks block pass R-OG-81.2 and what must P2 contain verbatim? (spec_specialist, wave 2)
+  Answer: PASS on all 6 clauses (one fenced block; id/depends_on/files on P1-P6; six id-headed prose sections; shared-files section naming auto_beat.py for P3/P4). P2 must contain verbatim F1-F4 (5 fields each), E1-E7 (message + D7 exit code), and an injective AC-1..AC-10 -> AC-P1..P5 table; AC-S3 fails references-only content.
+- Question: With wave-1 scope checks passing and corrections applied, is the plan ready and what must the operator ratify? (team_lead, wave 2)
+  Answer: READY for operator approval with zero remaining blocking items; operator ratifies six items: D1 interface, D2 'commande' reading, scope exclusions, French docs, --seed default None, AC-S3 archival choice. E7/headless exit-3 adequately covered by D7 + AC-P + AC-T2/T3.
