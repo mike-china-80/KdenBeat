@@ -44,3 +44,38 @@
   Answer: MATCH item-for-item, no correction; four flow additions folded into P2/P3: any state change on the playing card stops playback, source-video audio documented in README, Lire/Arrêter label on natural excerpt end pinned, no seek/scrub is a deliberate scope exclusion.
 - Question: ui_designer: does the recorded wireframe/widget census match the P2+P3 scope against the actual PreviewWindow?
   Answer: MATCH, no correction; refinements folded in: card dict extended with new widget keys and existing button keys (C1), single-sourced duration state (G1), explicitly authored tab order (G2), disabled-state text convention stated once and applied uniformly (G3), stop_playback also on replace()/regenerate_all().
+
+## Questions to the Project Lead: plan-review (this turn, read-only)
+
+- Question: team_lead: verdict on the draft plan — recon verified against code, R-OG-81.2 shape, disagreements reconciled, gaps and targeted follow-ups?
+  Answer: READY WITH RESERVATIONS. Every reconnaissance claim confirmed against the worktree (hang chain auto_beat.py:438/:441/:481/:484 exact; write_project open "x" :381; start-only clamp :293 — the draft's :284 is 9-line drift, immaterial because the spec pins behaviors, not line numbers; blocking load_thumbnails job.result() :138; close() shutdown(wait=False) without cancel_futures :224; 33 pytest items = 20+13 statically counted, not re-run; spec §2.6/2.8/2.9/2.10/2.11/2.12 all present). R-OG-81.2 PASS: one acp-tasks block, keys exactly id/depends_on/files, no dangling deps, every task id heads its prose section, shared serial files named concretely. Disagreements reconciled: D2 duration override (cut-moving rejected, beat alignment), F1 exit-130 row under both §2.6 and §2.8, F4 ffplay absolute-path resolution in auto_beat.py CONFIGURATION under P1 (keeps P1/P2 file-disjoint), P1||P2 parallel kept. Gaps G1-G6 mapped to follow-ups: AC-P4-2 real pytest count, AC-P2-4 preview-interrupt temp-dir + cancel_futures, AC-P3-2 length clamp + XML frame tests, R2 deferred, R3 Python >= 3.9 floor stated. Reservations R1-R4 with owner and reopen condition. No blocking item in phase dev (rule 10).
+- Question: ux_analyst: does the recorded contribution (flow contract C1-C6, rejected cut-moving variant, D2 ruling, four clarifications, flow additions) match the operator request scope?
+  Answer: MATCH item-for-item, no correction. Observed ground truth: cards carry exactly Garder/Exclure/Remplacer and no play or duration control today, so P2/P3 are genuinely new flow; every recorded item anchors to the operator's three asks (play the excerpt, allonger/reduire, keep exclure/garder/remplacer). No P2/P3 flow-level requirement missing.
+- Question: ui_designer: does the recorded wireframe/widget census match the P2+P3 scope against the actual PreviewWindow?
+  Answer: MATCH, no correction. Card dict holds only {thumbnail, info, status} (:115) so C1 (dict extension incl. existing buttons/frame) is required; durations derived twice (:58 info line vs :184-188 timeline) so G1 single-sourcing is required; no tab-order mechanism exists so G2 is required; disabled state today changes no text so G3 is required; replace()/regenerate_all() have no teardown hook so stop_playback() is required. One advisory folded into P2: note visible focus via the toolkit default when authoring the tab order (WCAG 2.4.7/2.4.11).
+
+## Decisions taken under team_lead rule 10 (phase dev, this turn)
+
+- Decision: Ctrl+C during analysis terminates with exit code 130, English message, no project file written (flush then os._exit(130) in main(); pool.shutdown(wait=False, cancel_futures=True)).
+  Reason: most prudent reversible option; matches the operator's complaint (the second run completed fine, so only the interrupt path is broken) and POSIX convention 128+SIGINT. Question for the operator (non-blocking): "Confirmez-vous le code 130 pour Ctrl+C pendant l'analyse, ou préférez-vous un autre code ?"
+- Decision: playback primary = ffplay (list argv, -autoexit -ss <start> -t <dur> -i <path>, -protocol_whitelist file,pipe), fallback temp-mp4 + OS opener; ffplay resolved to an absolute path in auto_beat.py CONFIGURATION under P1 and passed to the preview as a parameter.
+  Reason: most prudent reversible option; keeps P1/P2 file-disjoint for parallel work; hardens itso F-2 (no cwd/footage-dir binary resolution). Question for the operator (non-blocking): "ffplay comme lecteur principal avec repli sur le lecteur par défaut du système vous convient-il ?"
+- Decision: requirements.txt UTF-16 BOM re-encoding deferred out of v1.1.1 (reservation R2).
+  Reason: not needed for the operator's runs; avoids touching a dependency file without a distribution need. Question for the operator (non-blocking): "La retouche de l'encodage de requirements.txt est-elle souhaitée dans cette v1.1.1, ou laissée à une version ultérieure (R2) ?"
+
+## Reservations (owner / reopen condition)
+
+- R1 — itso F-2 shared-use binary resolution (owner: itso; reopen: any shared or distributed use of the tool).
+- R2 — requirements.txt UTF-16 BOM (owner: documentalist + itso; reopen: any distribution/packaging of the project).
+- R3 — Python >= 3.9 floor for cancel_futures, stated in spec-v1.1.1/README; belt-and-braces fut.cancel() loop keeps 3.8 working (owner: documentalist; reopen: none).
+- R4 — flush-before-os._exit(130) plus the preview-interrupt temp-dir acceptance check (owner: tester; reopen: orphan montage_beat_preview_* dir or lost console output observed).
+- R5 — console role-file paths outside the worktree were denied by the approval callback for the delegated subagents (they proceeded from the in-message role descriptions and said so); the primary thread could read them directly. Owner: console; reopen: subagent file reads outside the worktree succeed.
+
+## Questions to the Project Lead: plan-review
+
+- Question: team_lead: verdict on the draft plan — recon verified against code, R-OG-81.2 shape, disagreements reconciled, gaps and targeted follow-ups?
+  Answer: READY WITH RESERVATIONS; every recon claim confirmed (hang chain :438/:441/:481/:484 exact, write_project 'x' :381, start-only clamp :293, 33 pytest items static), one acp-tasks block R-OG-81.2 PASS, D2/F1/F4 rulings applied, gaps G1-G6 mapped to AC-P4-2/AC-P2-4/AC-P3-2/R2/R3, reservations R1-R4 with owners.
+- Question: ux_analyst: does the recorded contribution (flow contract C1-C6, rejected cut-moving variant, D2 ruling, clarifications) match the operator request scope?
+  Answer: MATCH item-for-item, no correction; cards today carry only Garder/Exclure/Remplacer so P2/P3 are genuinely new flow; no P2/P3 flow-level requirement missing.
+- Question: ui_designer: does the recorded wireframe/widget census match the P2+P3 scope against the actual PreviewWindow?
+  Answer: MATCH, no correction; C1/G1/G2/G3 and stop_playback() on replace()/regenerate_all() are all required by the code; one advisory folded into P2 (toolkit-default visible focus in the authored tab order).
