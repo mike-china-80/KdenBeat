@@ -248,3 +248,14 @@
   Answer: MATCH (recorded).
 - Question: Does the task declaration satisfy R-OG-81.2?
   Answer: PASS on every clause (spec_specialist recorded).
+
+## Questions to the Project Lead: plan-review
+
+- Question: team_lead: is the plan READY?
+  Answer: Yes, zero blocking items, D1 tkinter endorsed (recorded answer reused).
+- Question: ux_analyst: does the contribution match the scope?
+  Answer: MATCH.
+- Question: ui_designer: does the contribution match scope and code?
+  Answer: MATCH.
+- Question: spec_specialist: does the acp-tasks block pass R-OG-81.2?
+  Answer: PASS on every clause.
