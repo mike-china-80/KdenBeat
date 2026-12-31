@@ -10,30 +10,28 @@ Commence par écrire les spec actuelle et ensuite fait les évoluée pour la ver
 
 ## Plan
 
-# Plan: montage_beat v1.1.0, scene preview and launch command (revised after plan-review, run e3e23116f488)
+# Plan: montage_beat v1.1.0, scene preview and launch command (plan-review, run e3e23116f488)
 
-Branch `task/v1.1.0`, phase dev. This step is read-only. I changed and committed no project file, and the working tree is clean. The console saves this message as the run's plan file.
+Branch `task/v1.1.0`, phase dev. This step is read-only. I changed and committed no project file, and the working tree is clean. The recorded decisions in `docs/tasks/run-e3e23116f488-decisions.md` already cover every consultation of this review. I reused them and spawned no new subagent.
 
 ## Request
 
 The operator's request, verbatim and in French: « je voudrais ajouter un preview des scénes selectioné dans une interface que je te laisse choissir et pouvoir lancer selectionner la commande de l'interface aussi. Commence par écrire les spec actuelle et ensuite fait les évoluée pour la version 1.1.0 »
 
 The plan delivers four increments, one after another. None is deferred or excluded.
-1. Write the current specs first (P1).
-2. Write the evolved v1.1.0 specs (P2).
+1. Write the current specs first (P1-spec-current).
+2. Write the evolved v1.1.0 specs (P2-spec-v1.1.0).
 3. Add the scene preview in a chosen interface (P3, P4, P5).
 4. Add the launch command for that interface (P3, P4, P6).
 
 ## Review outcome of this step
 
-I did not rebuild the draft. The recorded specialist input in `docs/tasks/run-e3e23116f488-decisions.md` agrees across all waves, so I reused it and spawned no subagent. Under the dev-phase rule I consulted no further roles. I asked the operator nothing.
-
 | Check | Result |
 |---|---|
-| R-OG-81.2 task declaration | PASS. There is exactly one fenced `acp-tasks` JSON block, and all six tasks carry `id`, `depends_on` and `files`. Every dependency resolves. Six id-headed prose sections each map to one declared task. The section "Shared files that force serial work" names `auto_beat.py`. |
-| UX Analyst vs task scope | MATCH. F1–F4, `-p/--preview`, E1–E7 and the specs-first order cover all four request elements. |
+| R-OG-81.2 task declaration | PASS. There is exactly one fenced `acp-tasks` JSON block. All six tasks carry `id`, `depends_on` and `files`, and every dependency resolves. Six id-headed prose sections each map to one declared task. The section "Shared files that force serial work" names `auto_beat.py`. |
+| UX Analyst vs task scope | MATCH. F1–F4, `-p/--preview`, `--seed`, E1–E7, the selection actions and the specs-first order cover all four request elements. |
 | UI Designer vs task scope and code | MATCH. The wireframe, timeline, 160×90 thumbnails and Garder/Exclure/Remplacer fit D1, D2, D5 and D7. `len(shots)==len(cuts)-1` holds. |
-| Code references | `choose_shots` def at line 141. `random.choice` at 165. The `choose_shots` call at 253, inside `write_project` (def at 197). `open(output_path, "x")` at 338. The `duration > 3.0` filter at 371. `main()` at 379. Recorded as verified in earlier waves. They are orientation only, and specs pin behavior, not line numbers. |
+| Code references | These are orientation only, because specs pin behavior, not line numbers. `choose_shots` is defined at line 141 and `random.choice` is at 165. `write_project` is defined at 197, and `choose_shots` is called inside it at 253. `open(output_path, "x")` is at 338, the `duration > 3.0` filter at 371 and `main()` at 379. All are recorded as verified in earlier waves. |
 | Disagreements | None remain. D1 is reconciled to tkinter. |
 | Lessons section | Present, see below. |
 | Models | claude/sonnet: analyst, architect, documentalist, itso, spec_specialist, team_lead, ui_designer, ux_analyst. vibe/mistral-large-4-0: dba_dwh_specialist, developer, operator_delegate, tester. The console spawns one agent per attempt, so the pair is conveyed, not enforced. |
@@ -322,9 +320,3 @@ Both tasks edit this one file, so P4 must run after P3. `depends_on` enforces th
 6. **AC-S3 archival choice:** archive the role reports under `docs/tasks/`, or accept `docs/spec-v1.1.0.md` as the canonical contract.
 
 No material decision or required-role gap remains unresolved.
-
-**Consulted** (recorded answers reused from `docs/tasks/run-e3e23116f488-decisions.md`; no new question asked this attempt):
-- team_lead: is the plan READY? → Yes, zero blocking items, D1 tkinter endorsed.
-- ux_analyst: does the contribution match the scope? → MATCH.
-- ui_designer: does the contribution match the scope and the code? → MATCH.
-- spec_specialist: does the acp-tasks block pass R-OG-81.2? → PASS on every clause.
