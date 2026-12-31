@@ -30,8 +30,15 @@ LUMAS = os.path.join(os.path.dirname(shutil.which("kdenlive") or r"C:\Program Fi
                      "data", "kdenlive", "lumas", "HD")
 WIPES = ["linear_x.pgm", "radial.pgm", "clock.pgm", "bi-linear_x.pgm", "linear_y.pgm"]
 PARALLEL_ANALYSES = 10             # Number of videos analyzed at the same time
-FFMPEG = shutil.which("ffmpeg") or r"C:\Program Files\kdenlive\bin\ffmpeg.exe"
-# =================================================
+
+def resolve_binary(name, fallback):
+    """Absolute path of an external binary; a cwd-relative hit is rejected (itso F-2)."""
+    found = shutil.which(name)
+    return found if found and os.path.isabs(found) else fallback
+
+FFMPEG = resolve_binary("ffmpeg", r"C:\Program Files\kdenlive\bin\ffmpeg.exe")
+FFPLAY = resolve_binary("ffplay", r"C:\Program Files\kdenlive\bin\ffplay.exe")
+# =========================================================
 
 def analyze_beats(audio_path, beats_per_shot, with_beat_times=False):
     """Detects the cuts of the music.
@@ -223,9 +230,13 @@ def output_path_for(folder, output):
 def write_project(output_path, music_path, catalog, cuts, audio_duration, transitions, shots=None):
     """Writes a project in Kdenlive format (document 1.1): 1 video track, 1 music track.
 
-    shots: list of (video index, start in seconds), one per cut interval, as
-    returned by compute_shots; computed here when None. An entry that is None
-    is an excluded shot: its interval stays empty.
+    shots: one entry per cut interval, as returned by compute_shots when None.
+    An entry is (video index, start in seconds) — legacy 2-tuple — or
+    (video index, start in seconds, duration override) as returned by the
+    preview (D4). An entry that is None is an excluded shot: its interval
+    stays empty. An override is honored up to the following excluded slots
+    (never across a kept shot); a shortened shot leaves a <blank>, and the
+    clip length itself is clamped to the source video.
     """
     total = sec_to_frames(audio_duration)
     sequence = "{%s}" % uuid.uuid4()
@@ -283,13 +294,24 @@ def write_project(output_path, music_path, catalog, cuts, audio_duration, transi
     if shots is None:
         shots = compute_shots(catalog, durations)
     placed = []
-    for slot, (shot_duration, shot) in enumerate(zip(durations, shots)):
+    for slot, (slot_duration, shot) in enumerate(zip(durations, shots)):
         if shot is None:
             placed.append(None)
             continue
-        idx, start_sec = shot
+        # D4: 3-tuples carry a duration override, legacy 2-tuples use the cut interval
+        if len(shot) == 3:
+            idx, start_sec, override = shot
+        else:
+            idx, start_sec, override = shot[0], shot[1], None
         chain, frames, number = videos[idx]
-        length = sec_to_frames(shot_duration)
+        # D2: an override may fill the following excluded slots, never a kept one
+        allowed = slot_duration
+        following = slot + 1
+        while following < len(shots) and shots[following] is None:
+            allowed += durations[following]
+            following += 1
+        length_sec = slot_duration if override is None else min(override, allowed)
+        length = min(sec_to_frames(length_sec), frames)  # clamp the length, not only start
         start = max(0, min(sec_to_frames(start_sec), frames - length))
         placed.append({"chain": chain, "number": number, "frames": frames,
                        "start": start, "end": start + length - 1,
@@ -378,8 +400,20 @@ def write_project(output_path, music_path, catalog, cuts, audio_duration, transi
     ET.SubElement(project, "track", {"producer": sequence, "in": "0", "out": str(total - 1)})
 
     xml_str = minidom.parseString(ET.tostring(mlt)).toprettyxml(indent="  ")
-    with open(output_path, "x", encoding="utf-8") as f:  # "x": never overwrite
-        f.write(xml_str)
+    # Atomic write: temp file in the same directory, then rename, so an interrupt
+    # or an error never leaves a half-written project behind.
+    tmp_path = os.path.join(os.path.dirname(output_path) or ".",
+                            f".{os.path.basename(output_path)}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(tmp_path, "x", encoding="utf-8") as f:  # "x": never overwrite
+            f.write(xml_str)
+        os.replace(tmp_path, output_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 def load_preview():
     """Imports the preview window lazily, so that tkinter is only needed with --preview.
@@ -435,13 +469,24 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False):
 
     catalog = []
     print(f"Analyzing the action in {len(videos)} videos...")
-    with ThreadPoolExecutor(max_workers=PARALLEL_ANALYSES) as pool:
-        analyses = []
-        # map() returns the results in the order of the videos, so the log follows it too
-        for v, result in zip(videos, pool.map(find_action_moments, videos)):
-            analyses.append(result)
+    pool = ThreadPoolExecutor(max_workers=PARALLEL_ANALYSES)
+    futures = [pool.submit(find_action_moments, v) for v in videos]
+    analyses = []
+    try:
+        # .result() in submission order: the log follows the order of the videos
+        for v, future in zip(videos, futures):
+            analyses.append(future.result())
             print(f"Action analyzed ({len(analyses)}/{len(videos)}): {os.path.basename(v)}"
                   f"  [{creation_date(v)[:19] or 'no date'}]")
+    except KeyboardInterrupt:
+        for future in futures:
+            future.cancel()  # belt-and-braces for Python < 3.9 (no cancel_futures)
+        print("Analysis interrupted: no project written.")
+        return 130
+    finally:
+        # Never wait here: on Ctrl+C a worker can stay blocked in a native decode,
+        # and shutdown(wait=True) would hang until every worker finishes.
+        pool.shutdown(wait=False, cancel_futures=True)
     for v, (duration, action_times) in zip(videos, analyses):
         if duration > 3.0:
             catalog.append({"path": os.path.abspath(v), "duration": duration, "action": action_times})
@@ -457,7 +502,7 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False):
             catalog, cuts, beat_times, music_path, compute_shots(catalog, durations),
             reroll=lambda current, i: reroll_shot(catalog, durations, current, i),
             regenerate=lambda: compute_shots(catalog, durations),
-            ffmpeg=FFMPEG)
+            ffmpeg=FFMPEG, ffplay=FFPLAY)
         if shots is None:  # Cancelled: nothing is written
             return 0
     output_path = output_path_for(folder, output)
@@ -478,7 +523,14 @@ def main():
     parser.add_argument("-p", "--preview", action="store_true",
                         help="open the preview window to review the selected shots before writing the project")
     args = parser.parse_args()
-    sys.exit(generate_kdenlive(args.dir, args.music, args.output, args.seed, args.preview))
+    code = generate_kdenlive(args.dir, args.music, args.output, args.seed, args.preview)
+    if code == 130:
+        # Flush everything, then exit at once: a worker thread still blocked in a
+        # native decode would otherwise delay a plain sys.exit.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(130)
+    sys.exit(code)
 
 if __name__ == "__main__":
     main()

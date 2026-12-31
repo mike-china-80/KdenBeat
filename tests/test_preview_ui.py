@@ -19,6 +19,43 @@ except ImportError:  # headless interpreter without tkinter: stub it, tests mock
 
 import preview_ui  # noqa: E402
 
+CATALOG = [
+    {"path": "/footage/clip_a.MP4", "duration": 10.0, "action": []},
+    {"path": "/footage/-evil.MP4", "duration": 12.0, "action": []},
+]
+CUTS = [0.0, 2.0, 5.0]
+SHOTS = [(0, 0.0), (1, 2.0)]
+
+
+def make_window(tmp_path, ffplay="ffplay", ffmpeg="ffmpeg", shots=None):
+    """Builds a PreviewWindow with tkinter/ttk and the thread pool mocked out."""
+    ttk_mock = mock.MagicMock()
+    ttk_mock.Button.side_effect = lambda *a, **k: mock.MagicMock(name=f"button:{k.get('text')}")
+    ttk_mock.Label.side_effect = lambda *a, **k: mock.MagicMock(name="label")  # one mock per call
+    root = mock.MagicMock()
+    root.after.side_effect = lambda ms, cb: f"after:{ms}"
+    pool = mock.MagicMock()
+    pool.submit.side_effect = lambda fn, *a: mock.MagicMock(name="future", done=lambda: False)
+    with mock.patch.object(preview_ui, "tk") as tk_mock, \
+         mock.patch.object(preview_ui, "ttk", ttk_mock), \
+         mock.patch.object(preview_ui, "ThreadPoolExecutor", return_value=pool):
+        window = preview_ui.PreviewWindow(
+            root, CATALOG, CUTS, [0.0, 2.5], "music.mp3", shots or list(SHOTS),
+            reroll=lambda current, i: (1, 3.0),
+            regenerate=lambda: [(0, 0.0), (1, 2.0)],
+            ffmpeg=ffmpeg, thumb_dir=str(tmp_path), ffplay=ffplay)
+    window.pool = pool
+    window.root = root
+    window.mock_ttk = ttk_mock
+    return window, root, pool
+
+
+def running_process():
+    process = mock.MagicMock()
+    process.poll.return_value = None
+    process.wait.return_value = 0
+    return process
+
 
 @pytest.mark.parametrize("seconds, expected", [
     (0, "00:00.0"), (5.5, "00:05.5"), (61.5, "01:01.5"), (-3, "00:00.0"), (600, "10:00.0"),
@@ -70,24 +107,27 @@ def test_show_preview_returns_result_and_cleans_thumbnails():
     seen = {}
     window = mock.MagicMock(result=[(0, 1.0), None])
 
-    def make_window(root, *args):
-        seen["dir"] = args[-1]
+    def make_window(root, *args, **kwargs):
+        seen["dir"] = kwargs["thumb_dir"]
+        seen["ffplay"] = kwargs["ffplay"]
         assert os.path.isdir(seen["dir"])
         return window
 
     with mock.patch.object(preview_ui.tk, "Tk", return_value=mock.MagicMock()), \
          mock.patch.object(preview_ui, "PreviewWindow", side_effect=make_window):
         result = preview_ui.show_preview([], [0, 1, 2], [], "m.mp3", [(0, 1.0), (0, 2.0)],
-                                         None, None, "ffmpeg")
+                                         None, None, "ffmpeg", ffplay="/usr/bin/ffplay")
     assert result == [(0, 1.0), None]
     assert not os.path.exists(seen["dir"])
+    assert seen["ffplay"] == "/usr/bin/ffplay"
+    window.close.assert_called_once()
 
 
 def test_show_preview_cleans_up_on_error():
     seen = {}
 
-    def boom(root, *args):
-        seen["dir"] = args[-1]
+    def boom(root, *args, **kwargs):
+        seen["dir"] = kwargs["thumb_dir"]
         raise RuntimeError("x")
 
     with mock.patch.object(preview_ui.tk, "Tk", return_value=mock.MagicMock()), \
@@ -95,3 +135,347 @@ def test_show_preview_cleans_up_on_error():
         with pytest.raises(RuntimeError):
             preview_ui.show_preview([], [0, 1], [], "m.mp3", [(0, 0.0)], None, None, "ffmpeg")
     assert not os.path.exists(seen["dir"])
+
+
+def test_ctrl_c_during_preview_stops_players_and_removes_temp_dir():
+    seen = {}
+    root = mock.MagicMock()
+    root.mainloop.side_effect = KeyboardInterrupt
+    window = mock.MagicMock()
+
+    def make_window(*args, **kwargs):
+        seen["dir"] = kwargs["thumb_dir"]
+        return window
+
+    with mock.patch.object(preview_ui.tk, "Tk", return_value=root), \
+         mock.patch.object(preview_ui, "PreviewWindow", side_effect=make_window):
+        with pytest.raises(KeyboardInterrupt):
+            preview_ui.show_preview([], [0, 1], [], "m.mp3", [(0, 0.0)], None, None, "ffmpeg")
+    assert not os.path.exists(seen["dir"])  # no orphan montage_beat_preview_* dir
+    window.close.assert_called_once()        # players stopped before the rmtree
+
+
+# ---- AC-P2-1: ffplay command shape ------------------------------------
+
+def test_playback_command_shape():
+    cmd = preview_ui.playback_command("/usr/bin/ffplay", "/footage/-evil.MP4", 2.0, 3.0)
+    assert cmd[0] == "/usr/bin/ffplay"
+    assert "-autoexit" in cmd
+    assert cmd[cmd.index("-ss") + 1] == "2.000"
+    assert cmd[cmd.index("-t") + 1] == "3.000"
+    # the crafted filename stays the -i value, not an option
+    assert cmd[cmd.index("-i") + 1] == "/footage/-evil.MP4"
+    assert cmd[cmd.index("-protocol_whitelist") + 1] == "file,pipe"
+    assert isinstance(cmd, list)
+
+
+def test_toggle_play_uses_ffplay_list_argv_no_shell(tmp_path):
+    window, root, _ = make_window(tmp_path)
+    with mock.patch.object(preview_ui.subprocess, "Popen") as popen:
+        popen.return_value = running_process()
+        window.toggle_play(0)
+        args, kwargs = popen.call_args
+        assert isinstance(args[0], list)
+        assert args[0] == ["ffplay", "-autoexit", "-ss", "0.000", "-t", "2.000",
+                            "-i", "/footage/clip_a.MP4", "-protocol_whitelist", "file,pipe"]
+        assert not kwargs.get("shell", False)
+    assert window.playing == 0
+    window.cards[0]["play"].configure.assert_called_with(text="Arrêter")
+
+
+def test_play_button_plays_every_card_including_excluded(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.exclude(1)  # excluded card stays playable
+    with mock.patch.object(preview_ui.subprocess, "Popen") as popen:
+        popen.return_value = running_process()
+        window.toggle_play(1)
+        cmd = popen.call_args.args[0]
+        assert cmd[cmd.index("-i") + 1] == "/footage/-evil.MP4"
+    assert window.playing == 1
+
+
+def test_single_playback_at_a_time_and_toggle_stops(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    first = running_process()
+    with mock.patch.object(preview_ui.subprocess, "Popen") as popen:
+        popen.return_value = first
+        window.toggle_play(0)
+        window.toggle_play(1)  # stop-on-new-play
+        first.terminate.assert_called_once()
+        assert window.playing == 1
+        window.toggle_play(1)  # « Arrêter » on the playing card
+        assert window.playing is None
+        window.cards[1]["play"].configure.assert_called_with(text="Lire")
+
+
+def test_natural_end_of_excerpt_restores_lire_label(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    process = running_process()
+    process.poll.return_value = 0  # ffplay exited on its own (-autoexit)
+    window.players[0] = process
+    window.playing = 0
+    window.poll_playback()
+    assert window.playing is None
+    window.cards[0]["play"].configure.assert_called_with(text="Lire")
+
+
+def test_state_change_on_playing_card_stops_playback(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    process = running_process()
+    window.players[0] = process
+    window.playing = 0
+    window.exclude(0)
+    process.terminate.assert_called_once()
+    assert window.playing is None
+    assert window.kept[0] is False
+    window.players[1] = process
+    window.playing = 1
+    window.keep(1)
+    process.terminate.assert_called()
+    assert window.playing is None
+
+
+def test_replace_and_regenerate_all_stop_playback(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    process = running_process()
+    window.players[0] = process
+    window.playing = 0
+    window.replace(0)
+    process.terminate.assert_called_once()
+    assert window.playing is None
+    window.players[1] = process
+    window.playing = 1
+    window.regenerate_all()
+    process.terminate.assert_called()
+    assert window.playing is None
+
+
+# ---- AC-P2-2: fallback and unavailable player --------------------------
+
+def test_fallback_cuts_temp_mp4_and_uses_os_opener(tmp_path):
+    with mock.patch.object(preview_ui.shutil, "which",
+                           side_effect=lambda name: None if name == "ffplay" else "/usr/bin/xdg-open"):
+        window, _, _ = make_window(tmp_path, ffplay=None)
+        assert window.play_available is True
+        handle = running_process()
+        with mock.patch.object(preview_ui, "write_excerpt", return_value=True) as cut, \
+             mock.patch.object(preview_ui, "open_with_system", return_value=handle) as opener, \
+             mock.patch.object(preview_ui.subprocess, "Popen") as popen:
+            window.toggle_play(0)
+            popen.assert_not_called()  # no direct ffplay
+        cut_args = cut.call_args.args
+        assert cut_args[0] == "ffmpeg"
+        assert cut_args[1] == "/footage/clip_a.MP4"
+        assert cut_args[2] == 0.0 and cut_args[3] == 2.0
+        excerpt = cut_args[4]
+        assert os.path.dirname(excerpt) == str(tmp_path)
+        assert excerpt.endswith(".mp4")
+        opener.assert_called_once_with(excerpt)
+        assert window.playing == 0
+
+
+def test_play_button_disabled_with_french_note_when_no_player(tmp_path):
+    with mock.patch.object(preview_ui.shutil, "which", return_value=None), \
+         mock.patch.object(preview_ui.sys, "platform", "linux"):
+        window, _, _ = make_window(tmp_path, ffplay=None)
+        assert window.play_available is False
+        play = window.cards[0]["play"]
+        play.state.assert_called_once_with(["disabled"])
+        assert play is window.tab_order[3]  # Garder → Exclure → Remplacer → Lire (D5)
+        # the disabled state is conveyed by its text, not by color alone (F2)
+        texts = [c.kwargs.get("text") for c in window.mock_ttk.Button.call_args_list]
+        assert preview_ui.PLAYER_UNAVAILABLE in texts
+
+
+def test_resolve_ffplay_falls_back_to_path(tmp_path):
+    with mock.patch.object(preview_ui.shutil, "which", return_value="/usr/bin/ffplay") as which:
+        assert preview_ui.resolve_ffplay(None) == "/usr/bin/ffplay"
+        which.assert_called_with("ffplay")
+    assert preview_ui.resolve_ffplay("/opt/ffplay") == "/opt/ffplay"
+
+
+# ---- AC-P2-3: non-blocking thumbnails ---------------------------------
+
+def test_load_thumbnails_returns_without_blocking(tmp_path):
+    window, root, pool = make_window(tmp_path)
+    pending = mock.MagicMock()
+    pending.done.return_value = False
+    pool.submit.side_effect = None
+    pool.submit.return_value = pending
+    scheduled = []
+    root.after.side_effect = lambda ms, cb: scheduled.append(cb) or "id"
+    window.load_thumbnails([0, 1])
+    pending.result.assert_not_called()  # no synchronous .result() on the UI thread
+    assert scheduled  # polling was scheduled via root.after
+    # drive the polling: jobs finish, thumbnails appear
+    pending.done.return_value = True
+    pending.result.return_value = True
+    window.read_image = mock.MagicMock(return_value="img")
+    for callback in list(scheduled):
+        callback()
+    assert window.images[0] == "img" and window.images[1] == "img"
+    assert not window.pending_thumbnails
+
+
+def test_stale_generation_thumbnails_are_ignored(tmp_path):
+    window, root, pool = make_window(tmp_path)
+    future = mock.MagicMock()
+    future.done.return_value = True
+    future.result.return_value = True
+    pool.submit.side_effect = None
+    pool.submit.return_value = future
+    window.read_image = mock.MagicMock(return_value="img")
+    window.load_thumbnails([0])
+    generation = window.generation
+    window.generation += 1  # a newer redraw happened meanwhile
+    window.poll_thumbnails(generation)
+    assert window.images[0] is None  # stale generation did not touch the UI
+
+
+# ---- AC-P2-4: safe teardown --------------------------------------------
+
+def test_close_terminates_players_and_shuts_down_with_cancel_futures(tmp_path):
+    window, root, pool = make_window(tmp_path)
+    process = running_process()
+    window.players[0] = process
+    window.playing = 0
+    window.close()
+    process.terminate.assert_called_once()
+    pool.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
+    root.destroy.assert_called_once()
+    assert window.playing is None
+    window.close()  # idempotent
+    root.destroy.assert_called_once()
+
+
+def test_terminate_process_kills_on_ignored_terminate():
+    process = mock.MagicMock()
+    process.poll.return_value = None
+    process.wait.side_effect = [subprocess.TimeoutExpired("ffplay", 2), 0]
+    preview_ui.terminate_process(process)
+    process.terminate.assert_called_once()
+    process.kill.assert_called_once()
+
+
+def test_confirm_and_cancel_close_safely(tmp_path):
+    window, root, pool = make_window(tmp_path)
+    window.confirm()
+    assert window.result == [(0, 0.0, 2.0), (1, 2.0, 3.0)]  # D4: (idx, start, duration)
+    pool.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
+    window2, root2, _ = make_window(tmp_path)
+    window2.cancel()
+    assert window2.result is None
+    root2.destroy.assert_called_once()
+
+
+# ---- card census / tab order (C1, G1, G2) ----------------------------
+
+def test_card_dict_census_and_authored_tab_order(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    for card in window.cards:
+        assert set(card) == {"frame", "thumbnail", "info", "status", "play", "keep",
+                             "exclude", "replace", "minus", "duration", "plus"}
+    # D5 authored tab order: Garder → Exclure → Remplacer → Lire → − → durée → +
+    assert window.tab_order[:7] == [window.cards[0]["keep"], window.cards[0]["exclude"],
+                                   window.cards[0]["replace"], window.cards[0]["play"],
+                                   window.cards[0]["minus"], window.cards[0]["duration"],
+                                   window.cards[0]["plus"]]
+    # durations are single-sourced: the timeline reads the same list as the info line
+    assert window.durations == [2.0, 3.0]
+
+
+# ---- AC-P3-1: per-shot duration controls (allonger/réduire) -------------
+
+def test_resize_clamps_to_bounds_and_disables_buttons(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    assert window.durations == [2.0, 3.0]
+    window.lengthen(0)  # already at the slot max (next shot kept): capped, no change
+    assert window.durations[0] == 2.0
+    window.cards[0]["plus"].state.assert_called_with(["disabled"])
+    for _ in range(4):
+        window.shrink(0)
+    assert window.durations[0] == 0.5  # 0.5 s minimum
+    window.shrink(0)  # capped at the minimum
+    assert window.durations[0] == 0.5
+    window.cards[0]["minus"].state.assert_called_with(["disabled"])
+    window.cards[0]["plus"].state.assert_called_with(["!disabled"])
+    # the disabled state is conveyed by text, not by color alone (F2)
+    text = window.cards[0]["duration"].configure.call_args.kwargs["text"]
+    assert "0.5 s" in text and "(min)" in text
+
+
+def test_resize_disabled_and_marked_by_text_when_excluded(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.exclude(0)
+    window.cards[0]["minus"].state.assert_called_with(["disabled"])
+    window.cards[0]["plus"].state.assert_called_with(["disabled"])
+    text = window.cards[0]["duration"].configure.call_args.kwargs["text"]
+    assert "(exclu)" in text
+    window.shrink(0)  # excluded shots are not resizable
+    assert window.durations[0] == 2.0
+
+
+def test_keep_after_exclude_resets_override_to_cut_interval(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.shrink(0)
+    assert window.durations[0] == 1.5
+    window.exclude(0)
+    window.keep(0)
+    assert window.durations[0] == 2.0  # back to the cut interval (D2)
+
+
+def test_regenerate_all_resets_all_overrides(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.shrink(0)
+    window.shrink(1)
+    window.regenerate_all()
+    assert window.durations == [2.0, 3.0]
+
+
+def test_replace_reclamps_duration_against_new_source(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.exclude(1)                 # shot 0 may then fill both slots: max 5.0 s
+    window.resize(0, 10.0)           # capped at 5.0 s
+    assert window.durations[0] == 5.0
+    window.reroll = lambda current, i: (0, 9.0)  # new source: only 0.5 s left in it
+    window.replace(0)
+    assert window.durations[0] == 0.5  # re-clamped against the new source (D2)
+
+
+def test_resize_on_playing_card_stops_playback(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    process = running_process()
+    window.players[0] = process
+    window.playing = 0
+    window.shrink(0)
+    process.terminate.assert_called_once()
+    assert window.playing is None
+
+
+def test_timeline_width_and_summary_follow_override(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.shrink(0)  # 2.0 -> 1.5 s
+    scale = (preview_ui.TIMELINE_WIDTH - 2) / 5.0
+    rects = [c.args for c in window.timeline.create_rectangle.call_args_list]
+    last_first_shot = [r for r in rects if r[0] == 0][-1]  # the latest redraw
+    assert abs(last_first_shot[2] - 1.5 * scale) < 1e-9  # right edge follows the override
+    text = window.summary.configure.call_args.kwargs["text"]
+    assert "2 plan(s) gardé(s) sur 2" in text and "4.5 s" in text  # kept total: 1.5 + 3.0
+
+
+def test_playback_uses_current_effective_duration(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.shrink(0)  # 2.0 -> 1.5 s
+    with mock.patch.object(preview_ui.subprocess, "Popen") as popen:
+        popen.return_value = running_process()
+        window.toggle_play(0)
+        cmd = popen.call_args.args[0]
+        assert cmd[cmd.index("-t") + 1] == "1.500"  # -t composes with the override
+
+
+def test_confirm_returns_idx_start_duration_per_kept_shot(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.shrink(0)   # 2.0 -> 1.5 s
+    window.exclude(1)
+    window.confirm()
+    assert window.result == [(0, 0.0, 1.5), None]  # D4 contract

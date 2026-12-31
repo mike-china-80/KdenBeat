@@ -172,7 +172,8 @@ def test_generate_preview_cancel_writes_nothing(tmp_path):
 def test_generate_preview_confirm_writes_project(tmp_path):
     (tmp_path / "a.MP4").write_text("")
     (tmp_path / "m.mp3").write_text("")
-    ui = types.SimpleNamespace(show_preview=lambda catalog, cuts, bt, mp, shots, **k: [shots[0], None])
+    ui = types.SimpleNamespace(show_preview=lambda catalog, cuts, bt, mp, shots, **k: [
+        (shots[0][0], shots[0][1], 3.0), None])
     with mock.patch.object(auto_beat, "creation_date", return_value=""), \
          mock.patch.object(auto_beat.shutil, "which", return_value="ffmpeg"), \
          mock.patch.object(auto_beat, "load_preview", return_value=ui), \
@@ -183,4 +184,194 @@ def test_generate_preview_confirm_writes_project(tmp_path):
          mock.patch.object(auto_beat, "write_project") as write:
         assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", preview=True, seed=1) == 0
         write.assert_called_once()
-        assert write.call_args.args[-1][1] is None
+        kept, excluded = write.call_args.args[-1]
+        assert len(kept) == 3 and kept[2] == 3.0  # D4: (idx, start, duration)
+        assert excluded is None
+
+
+def make_video_folder(tmp_path, names=("a.MP4", "b.MP4")):
+    for name in names:
+        (tmp_path / name).write_text("")
+    (tmp_path / "m.mp3").write_text("")
+
+
+def analysis_patches(find_return=(20.0, [2.0, 5.0, 9.0]), find_side_effect=None):
+    return (mock.patch.object(auto_beat, "creation_date", return_value=""),
+            mock.patch.object(auto_beat, "analyze_beats",
+                              return_value=([0.0, 3.0, 6.0], 6.0, [0.0, 1.0])),
+            mock.patch.object(auto_beat, "find_action_moments",
+                              return_value=find_return, side_effect=find_side_effect),
+            mock.patch.object(auto_beat, "choose_transitions", return_value=[(0, None)]))
+
+
+def test_resolve_binary_rejects_relative_results():
+    with mock.patch.object(auto_beat.shutil, "which", return_value="ffplay"):
+        assert auto_beat.resolve_binary("ffplay", "FALLBACK") == "FALLBACK"
+    with mock.patch.object(auto_beat.shutil, "which", return_value="/usr/bin/ffplay"):
+        assert auto_beat.resolve_binary("ffplay", "FALLBACK") == "/usr/bin/ffplay"
+    with mock.patch.object(auto_beat.shutil, "which", return_value=None):
+        assert auto_beat.resolve_binary("ffplay", "FALLBACK") == "FALLBACK"
+
+
+def test_generate_interrupt_returns_130_cancels_pool_and_writes_nothing(tmp_path, capsys):
+    make_video_folder(tmp_path)
+    shutdown_calls = []
+    real_pool_cls = auto_beat.ThreadPoolExecutor
+
+    class SpyPool(real_pool_cls):
+        def shutdown(self, *args, **kwargs):
+            shutdown_calls.append((args, kwargs))
+            return super().shutdown(*args, **kwargs)
+
+    patches = analysis_patches(find_side_effect=KeyboardInterrupt())
+    with patches[0], patches[1], patches[2], patches[3], \
+         mock.patch.object(auto_beat, "ThreadPoolExecutor", SpyPool), \
+         mock.patch.object(auto_beat, "write_project") as write:
+        assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", seed=1) == 130
+    write.assert_not_called()
+    assert shutdown_calls == [((), {"wait": False, "cancel_futures": True})]
+    assert not list(tmp_path.glob("*.kdenlive"))
+    assert "no project written" in capsys.readouterr().out
+
+
+def test_generate_normal_path_exit0_write_once_ordered_log_seed(tmp_path, capsys):
+    make_video_folder(tmp_path)
+    patches = analysis_patches()
+    with patches[0], patches[1], patches[2], patches[3], \
+         mock.patch.object(auto_beat, "write_project") as write:
+        assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", output="one", seed=7) == 0
+        shots_first = write.call_args.args[-1]
+        write.reset_mock()
+        assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", output="one", seed=7) == 0
+        shots_second = write.call_args.args[-1]
+    assert write.call_count == 1
+    assert shots_first == shots_second  # same seed, same shots
+    out = capsys.readouterr().out
+    assert "Seed: 7" in out
+    assert out.index("Action analyzed (1/2): a.MP4") < out.index("Action analyzed (2/2): b.MP4")
+
+
+def test_write_project_interrupt_leaves_no_kdenlive(tmp_path):
+    catalog = make_catalog(20.0)
+    with mock.patch.object(auto_beat.os, "replace", side_effect=KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            auto_beat.write_project(str(tmp_path / "out.kdenlive"), "m.mp3", catalog,
+                                    [0.0, 2.0, 4.0], 4.0, [(0, None)])
+    assert list(tmp_path.glob("*.kdenlive")) == []
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_write_project_atomic_write_succeeds(tmp_path):
+    catalog = make_catalog(20.0)
+    out = str(tmp_path / "out.kdenlive")
+    auto_beat.write_project(out, "m.mp3", catalog, [0.0, 2.0, 4.0], 4.0, [(0, None)])
+    assert os.path.isfile(out)
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_main_exit_130_flushes_then_hard_exits():
+    with mock.patch.object(auto_beat.sys, "argv", ["auto_beat.py", "-d", "x"]), \
+         mock.patch.object(auto_beat, "generate_kdenlive", return_value=130), \
+         mock.patch.object(auto_beat.sys, "stdout") as stdout, \
+         mock.patch.object(auto_beat.sys, "stderr") as stderr, \
+         mock.patch.object(auto_beat.os, "_exit") as hard_exit, \
+         mock.patch.object(auto_beat.sys, "exit") as soft_exit:
+        hard_exit.side_effect = SystemExit(130)
+        with pytest.raises(SystemExit):
+            auto_beat.main()
+    stdout.flush.assert_called_once()
+    stderr.flush.assert_called_once()
+    hard_exit.assert_called_once_with(130)
+    soft_exit.assert_not_called()
+
+
+def test_main_normal_code_uses_sys_exit():
+    with mock.patch.object(auto_beat.sys, "argv", ["auto_beat.py", "-d", "x"]), \
+         mock.patch.object(auto_beat, "generate_kdenlive", return_value=0), \
+         mock.patch.object(auto_beat.os, "_exit") as hard_exit, \
+         mock.patch.object(auto_beat.sys, "exit") as soft_exit:
+        auto_beat.main()
+    soft_exit.assert_called_once_with(0)
+    hard_exit.assert_not_called()
+
+
+# ---- AC-P3-2 / AC-P3-3: duration overrides in the written XML ---------
+
+def parse_project(tmp_path, shots, cuts=(0.0, 2.0, 5.0), audio=5.0, catalog=None, name="out"):
+    """Writes a project with hard cuts and returns the parsed XML root."""
+    import xml.etree.ElementTree as ET
+    catalog = catalog if catalog is not None else make_catalog(20.0)
+    out = str(tmp_path / f"{name}.kdenlive")
+    auto_beat.write_project(out, "m.mp3", catalog, list(cuts), audio,
+                           [(0, None)] * (len(cuts) - 1), shots)
+    return ET.parse(out).getroot()
+
+
+def video_entries(root):
+    """The <entry> clips of track V1 (playlists 2 and 3 of tractor1)."""
+    entries = []
+    for playlist in root.findall(".//playlist"):
+        if playlist.get("id") in ("playlist2", "playlist3"):
+            entries.extend(playlist.findall("entry"))
+    return entries
+
+
+def video_blanks(root):
+    blanks = []
+    for playlist in root.findall(".//playlist"):
+        if playlist.get("id") in ("playlist2", "playlist3"):
+            blanks.extend(playlist.findall("blank"))
+    return blanks
+
+
+def test_write_project_excluded_shot_writes_n_minus_1_clips(tmp_path):
+    root = parse_project(tmp_path, [(0, 0.0), None])  # 2 shots, one excluded
+    assert len(video_entries(root)) == 1
+
+
+def test_write_project_override_frames_match_duration(tmp_path):
+    root = parse_project(tmp_path, [(0, 1.0, 1.5), (0, 3.0, 2.0)])
+    entries = video_entries(root)
+    assert len(entries) == 2
+    for entry, expected in zip(entries, (1.5, 2.0)):
+        frames = int(entry.get("out")) - int(entry.get("in")) + 1
+        assert frames == auto_beat.sec_to_frames(expected)
+
+
+def test_write_project_shortened_shot_leaves_correct_blank(tmp_path):
+    root = parse_project(tmp_path, [(0, 0.0, 1.0), (0, 3.0, 2.0)])
+    # the gap left by the shortened first shot, up to the next cut
+    assert [int(b.get("length")) for b in video_blanks(root)] == [
+        auto_beat.sec_to_frames(2.0) - auto_beat.sec_to_frames(1.0)]
+
+
+def test_write_project_lengthened_into_excluded_slot(tmp_path):
+    root = parse_project(tmp_path, [(0, 0.0, 3.5), None])  # shot 1 excluded: shot 0 may fill it
+    (entry,) = video_entries(root)
+    assert int(entry.get("out")) - int(entry.get("in")) + 1 == auto_beat.sec_to_frames(3.5)
+
+
+def test_write_project_lengthened_past_kept_neighbour_clamped_no_overlap(tmp_path):
+    root = parse_project(tmp_path, [(0, 0.0, 4.5), (0, 3.0, 2.0)])
+    first, second = video_entries(root)
+    # clamped to its own slot: it ends at the next cut, so no overlap with the kept shot
+    assert int(first.get("out")) - int(first.get("in")) + 1 == auto_beat.sec_to_frames(2.0)
+    assert int(first.get("out")) == auto_beat.sec_to_frames(2.0) - 1
+    assert int(second.get("in")) >= 0
+
+
+def test_write_project_clamps_clip_length_to_source(tmp_path):
+    root = parse_project(tmp_path, [(0, 0.0, 30.0)], cuts=(0.0, 10.0), audio=10.0,
+                         catalog=make_catalog(2.0))
+    (entry,) = video_entries(root)
+    frames = auto_beat.sec_to_frames(2.0)
+    assert int(entry.get("in")) == 0
+    assert int(entry.get("out")) == frames - 1  # clamped to the source, not beyond
+
+
+def test_write_project_legacy_2tuple_matches_override_at_slot_duration(tmp_path):
+    legacy = parse_project(tmp_path, [(0, 1.0), (0, 3.0)], name="legacy")
+    explicit = parse_project(tmp_path, [(0, 1.0, 2.0), (0, 3.0, 3.0)], name="explicit")
+    attrs = lambda root: [(e.get("producer"), e.get("in"), e.get("out"))
+                         for e in video_entries(root)]
+    assert attrs(legacy) == attrs(explicit)  # 2-tuples behave exactly as v1.1.0

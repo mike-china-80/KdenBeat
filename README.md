@@ -44,7 +44,7 @@ Avec une RTX 5080, la lecture 4K/5.3K est fluide en natif. Désactiver ou limite
 ## 3. Préparation & Utilisation de `auto_beat.py`
 
 ### A. Installation des dépendances Python
-Ouvre **PowerShell** ou l'**Invite de commandes** sous Windows et installe les bibliothèques listées dans [requirements.txt](requirements.txt), depuis le dossier du projet :
+Python **≥ 3.9** est requis. Ouvre **PowerShell** ou l'**Invite de commandes** sous Windows et installe les bibliothèques listées dans [requirements.txt](requirements.txt), depuis le dossier du projet :
 
 ```bash
 pip install -r requirements.txt
@@ -85,9 +85,14 @@ python auto_beat.py -p --seed 42 --dir "D:\ski_2027" --music "LonelyBoy.mp3"
 
 La fenêtre montre une timeline et une carte par plan (vignette, source, temps d'entrée et de sortie). Pour chaque plan, **Garder**, **Exclure** ou **Remplacer** ; **Tout régénérer** refait un tirage de tous les plans. **Confirmer** écrit le projet avec les seuls plans gardés ; **Annuler** (ou fermer la fenêtre) n'écrit rien. Aucun fichier n'est créé avant la confirmation.
 
-Avec `--seed N`, la sélection est reproductible : la graine est affichée dans la console (`Seed: N`). Sans `--preview` ni `--seed`, le script se comporte comme en 1.0.0. Si aucun affichage ou `tkinter` n'est disponible, le script s'arrête avec le code 3.
+Chaque carte permet aussi de :
 
-Spécifications : [version actuelle 1.0.0](docs/spec-v1.0.0-current.md) et [version 1.1.0](docs/spec-v1.1.0.md). Historique : [CHANGELOG.md](CHANGELOG.md).
+* **Lire** / **Arrêter** : joue exactement l'extrait du plan (de son entrée à entrée + durée) avec `ffplay`, ou à défaut via le lecteur du système. Le son lu est celui de la **vidéo source**, pas celui de la musique. Cela fonctionne aussi sur un plan exclu, une seule lecture est active à la fois, et si aucun lecteur n'est disponible le bouton est désactivé (« Lecture indisponible ») ;
+* **−** / **+** autour de la durée : allonge ou réduit le plan par pas de **0,5 s** (minimum 0,5 s). **Remplacer** re-borne la durée sur la nouvelle source ; **Garder** après **Exclure** et **Tout régénérer** réinitialisent les durées.
+
+Avec `--seed N`, la sélection est reproductible : la graine est affichée dans la console (`Seed: N`). Sans `--preview` ni `--seed`, le script se comporte comme en 1.0.0. Si aucun affichage ou `tkinter` n'est disponible, le script s'arrête avec le code 3. Un **Ctrl+C** pendant l'analyse des vidéos annule les tâches en attente, affiche `Analysis interrupted: no project written.` et se termine avec le **code 130**, sans écrire de projet.
+
+Spécifications : [version actuelle 1.0.0](docs/spec-v1.0.0-current.md), [version 1.1.0](docs/spec-v1.1.0.md) et [version 1.1.1](docs/spec-v1.1.1.md). Historique : [CHANGELOG.md](CHANGELOG.md).
 
 ### C. Lancer le script
 1. Place tes fichiers `.MP4` de GoPro et le fichier audio dans `C:\202612_ski`.

@@ -2,6 +2,22 @@
 
 Toutes les évolutions notables de montage_beat sont notées ici.
 
+## [1.1.1]
+
+### Corrigé
+- Interruption (Ctrl+C) pendant l'analyse parallèle des vidéos : les tâches en attente sont annulées, le pool s'arrête sans attendre (`shutdown(wait=False, cancel_futures=True)`), aucun fichier projet n'est écrit, un message anglais est affiché et le script se termine avec le code **130** (précédemment, l'arrêt pouvait rester bloqué dans `shutdown(wait=True)`).
+- Écriture du projet rendue atomique (fichier temporaire dans le même dossier, puis remplacement) : une interruption pendant l'écriture ne laisse aucun fichier `.kdenlive` incomplet. Un projet existant n'est toujours jamais écrasé.
+- La longueur des clips est bornée à la durée de la vidéo source dans le projet écrit (seul le début était borné auparavant).
+
+### Ajouté
+- Aperçu (`--preview`) : bouton **Lire**/**Arrêter** par plan, qui joue exactement l'extrait `[entrée, entrée + durée]` avec `ffplay` (ou, à défaut, une copie temporaire lue par le lecteur du système) ; **Lecture indisponible** si aucun lecteur n'existe. Fonctionne aussi sur un plan exclu, une seule lecture à la fois, et le son est celui de la vidéo source (pas celui de la musique).
+- Aperçu : boutons **−** et **+** autour de la durée de chaque plan pour allonger/réduire le plan par pas de 0,5 s (minimum 0,5 s) ; **Remplacer** re-borne la durée sur la nouvelle source, **Garder** après **Exclure** et **Tout régénérer** réinitialisent les durées.
+- Spécification : [version 1.1.1](docs/spec-v1.1.1.md) (delta sur la 1.1.0).
+
+### Modifié
+- Teardown de l'aperçu sans blocage : vignettes chargées par sondage (jamais d'attente bloquante sur le fil de l'interface), arrêt des lecteurs, `shutdown(wait=False, cancel_futures=True)` puis suppression du dossier temporaire, y compris sur Ctrl+C pendant l'aperçu.
+- Python ≥ 3.9 requis (`cancel_futures`) ; une boucle d'annulation de secours garde le code 3.8 fonctionnel.
+
 ## [1.1.0]
 
 ### Ajouté
