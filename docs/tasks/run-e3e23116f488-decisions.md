@@ -286,3 +286,12 @@
 
 - Question: Le brouillon et les consultations enregistrées restent-ils valides après relecture du code d'auto_beat.py?
   Answer: Oui. Les références de code sont exactes, tkinter reste le choix, le bloc acp-tasks passe R-OG-81.2, aucun écart de rôle UX/UI avec la portée.
+
+- **Full-suite gate.** the full suite is red on the integrated branch (shard 1, shard 2). Phase dev.
+
+## Questions to the Project Lead: review
+
+- Question: itso: security review of preview_ui.py and the preview/seed changes in auto_beat.py
+  Answer: Acceptable for dev, no Critical/High/Medium; low reservations (ffmpeg -protocol_whitelist, Windows cwd PATH lookup, requirements.txt UTF-16 and unaudited pins) to be reopened at prod.
+- Question: tester: independent verification of AC-P1..AC-P5 and of the 'suite red' claim
+  Answer: 33 passed, the red-suite claim is refuted; AC-P1, P2, P4 and P5 are partial for lack of tests (E4-E6, seed parity, real write_project, PreviewWindow).
