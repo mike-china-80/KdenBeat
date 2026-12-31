@@ -10,132 +10,134 @@ Commence par écrire les spec actuelle et ensuite fait les évoluée pour la ver
 
 ## Plan
 
-# Plan: montage_beat v1.1.0, scene preview and launch command (plan-review, run e3e23116f488)
+# Plan: montage_beat v1.1.0, aperçu des scènes et commande de lancement (plan-review, run e3e23116f488)
 
-Branch `task/v1.1.0`, phase dev. This step is read-only: plan mode forbids edits and commits, so no project file changed and the working tree is clean (`git status` is empty). The recorded consultations in `docs/tasks/run-e3e23116f488-decisions.md` already cover every question this review needed. I reused them and spawned no new subagent. I re-checked the draft's code references against `auto_beat.py`, and all of them hold.
+Branche `task/v1.1.0`, phase dev. Cette étape est en lecture seule. Le mode plan interdit les écritures et les commits, donc aucun fichier du projet n'a changé et l'arbre de travail est propre (`git status` vide). Je n'ai pas pu écrire le fichier de décisions ni committer. Le message que vous lisez sert de fichier de plan.
+
+J'ai relu le brouillon `docs/plans/run-e3e23116f488-plan.md` et je le reprends tel quel, sans le reconstruire. J'ai revérifié les références de code dans `auto_beat.py`: `choose_shots` (l.141), `write_project` (l.197), `generate_kdenlive` (l.341) et `main` (l.379) sont aux lignes annoncées. Les lignes sont données pour s'orienter. Les specs figent des comportements, pas des numéros de ligne. Les consultations déjà enregistrées dans `docs/tasks/run-e3e23116f488-decisions.md` couvrent toutes les questions de cette revue, donc je n'ai lancé aucun sous-agent.
 
 ## Request
 
-The operator's request, verbatim and in French: « je voudrais ajouter un preview des scénes selectioné dans une interface que je te laisse choissir et pouvoir lancer selectionner la commande de l'interface aussi. Commence par écrire les spec actuelle et ensuite fait les évoluée pour la version 1.1.0 »
+Demande de l'opérateur, en français et mot pour mot: « je voudrais ajouter un preview des scénes selectioné dans une interface que je te laisse choissir et pouvoir lancer selectionner la commande de l'interface aussi. Commence par écrire les spec actuelle et ensuite fait les évoluée pour la version 1.1.0 »
 
-The plan delivers four increments, one after another. None is deferred or excluded.
-1. Write the current specs first (P1-spec-current).
-2. Write the evolved v1.1.0 specs (P2-spec-v1.1.0).
-3. Add the scene preview in a chosen interface (P3, P4, P5).
-4. Add the launch command for that interface (P3, P4, P6).
+Le plan livre quatre incréments, l'un après l'autre. Aucun n'est reporté ni exclu.
+1. Écrire d'abord les specs actuelles (P1-spec-current).
+2. Écrire les specs évoluées v1.1.0 (P2-spec-v1.1.0).
+3. Ajouter l'aperçu des scènes dans une interface choisie (P3, P4, P5).
+4. Ajouter la commande de lancement de cette interface (P3, P4, P6).
 
 ## Review outcome of this step
 
 | Check | Result |
 |---|---|
-| R-OG-81.2 task declaration | PASS. There is exactly one fenced `acp-tasks` JSON block. All six tasks carry `id`, `depends_on` and `files`, and every dependency resolves. Six id-headed prose sections each map to one declared task. The section "Shared files that force serial work" names `auto_beat.py`. |
-| UX Analyst vs task scope | MATCH. F1–F4, `-p/--preview`, `--seed`, E1–E7, the selection actions and the specs-first order cover all four request elements. |
-| UI Designer vs task scope and code | MATCH. The wireframe, timeline, 160×90 thumbnails and Garder/Exclure/Remplacer fit D1, D2, D5 and D7. `len(shots)==len(cuts)-1` holds. |
-| Code references | Re-verified in this review. They are orientation only, because specs pin behavior, not line numbers. `choose_shots` is defined at line 141 and `random.choice` is at 165. `write_project` is defined at 197, and `choose_shots` is called inside it at 253. `open(output_path, "x")` is at 338, the `duration > 3.0` filter at 371 and `main()` at 379. |
-| Disagreements | None remain. D1 is reconciled to tkinter. The rendered-video lean noted by team_lead is rejected. |
-| Lessons section | Present, see below. |
-| Models | claude/sonnet: analyst, architect, documentalist, itso, spec_specialist, team_lead, ui_designer, ux_analyst. vibe/mistral-large-4-0: dba_dwh_specialist, developer, operator_delegate, tester. The console spawns one agent per attempt, so the pair is conveyed, not enforced. |
+| R-OG-81.2 task declaration | PASS. Il y a exactement un bloc `acp-tasks` JSON. Les six tâches portent `id`, `depends_on` et `files`, et chaque dépendance se résout. Six sections de prose sont titrées par un id de tâche, chacune couverte par une tâche déclarée. La section « Shared files that force serial work » nomme `auto_beat.py`. |
+| UX Analyst vs task scope | MATCH. F1–F4, `-p/--preview`, `--seed`, E1–E7, les actions de sélection et l'ordre specs d'abord couvrent les quatre éléments de la demande. |
+| UI Designer vs task scope and code | MATCH. Le wireframe, la timeline, les vignettes 160×90 et Garder/Exclure/Remplacer correspondent à D1, D2, D5 et D7. `len(shots)==len(cuts)-1` tient. |
+| Code references | Revérifiées, voir ci-dessus. |
+| Disagreements | Aucun ne subsiste. D1 est réconcilié sur tkinter. La piste « vidéo rendue » notée par team_lead est rejetée. |
+| Lessons section | Présente, voir plus bas. |
+| Models | claude/sonnet: analyst, architect, documentalist, itso, spec_specialist, team_lead, ui_designer, ux_analyst. vibe/mistral-large-4-0: dba_dwh_specialist, developer, operator_delegate, tester. La console lance un agent par tentative, donc la paire est transmise et non imposée. |
 
 ## Reconnaissance
 
-Spec clauses and sources:
-- **`README.md`** (French, about 118 lines) is the de-facto user spec.
-  - §1: Kdenlive install on Windows 11.
-  - §2: GPU/AI configuration.
-  - §3: "Préparation & Utilisation de `auto_beat.py`". It has the parameter table `-d/--dir`, `-m/--music`, `-o/--output`, the defaults, versioned outputs `montage_ski_beat_vXX.kdenlive`, relative `-o` anchored at `--dir`, and never-overwrite.
-  - §4: import and render in Kdenlive, with a warning never to export MP4s into the rush folder.
-- **`auto_beat.py`** (about 391 lines). The functions the request touches:
-  - `main()` (line 379): argparse with `-d/-m/-o`.
-  - `generate_kdenlive()`:
-    - globs top-level `*.MP4` and `*.mp4`;
-    - sorts with `chronological_key`, `creation_date` and `gopro_sort_key`;
-    - runs `analyze_beats`;
-    - runs `find_action_moments` and `read_keyframes` in a ThreadPoolExecutor;
-    - keeps only videos longer than 3 s in the catalog (line 371).
+Clauses de spec et sources:
+- **`README.md`** (français, environ 118 lignes) est la spec utilisateur de fait.
+  - §1: installation de Kdenlive sous Windows 11.
+  - §2: configuration GPU/IA.
+  - §3: « Préparation & Utilisation de `auto_beat.py` ». Il contient le tableau des paramètres `-d/--dir`, `-m/--music`, `-o/--output`, leurs défauts, les sorties versionnées `montage_ski_beat_vXX.kdenlive`, le `-o` relatif ancré à `--dir` et l'absence d'écrasement.
+  - §4: import et rendu dans Kdenlive, avec l'avertissement de ne jamais exporter de MP4 dans le dossier des rushs.
+- **`auto_beat.py`** (environ 391 lignes). Les fonctions que la demande touche:
+  - `main()` (l.379): argparse avec `-d/-m/-o`.
+  - `generate_kdenlive()` (l.341):
+    - liste les `*.MP4` et `*.mp4` du premier niveau;
+    - trie avec `chronological_key`, `creation_date` et `gopro_sort_key`;
+    - lance `analyze_beats`;
+    - lance `find_action_moments` et `read_keyframes` dans un ThreadPoolExecutor;
+    - ne garde au catalogue que les vidéos de plus de 3 s (l.371).
   - `choose_transitions`.
-  - `choose_shots(catalog, shot_durations)` (line 141). It uses unseeded `random.choice` (line 165) and is called inside `write_project` (line 253).
-  - `output_path_for` and `next_output_path`: versioning and never-overwrite.
-  - `write_project` (line 197): writes the MLT/Kdenlive XML with `open(..., "x")` (line 338). `kdenlive:docproperties.version = "1.1"` is the document format, not the software version.
-- **`retag_date.py`** (about 175 lines) is untouched. Its preview-by-default and `--apply` pattern is the house UX precedent.
-- **`requirements.txt`** is fully pinned and has no GUI or test framework. `.gitignore` ignores `__pycache__/`, `.venv/`, `*.mp3`, `.idea/` and `*.iml`.
-- **Facts later steps need:**
-  - There are no spec files, no `tests/`, no `CHANGELOG.md`, no `AGENTS.md` in the worktree and no software version string.
-  - `docs/` holds only `plans/` and `tasks/`.
-  - `FFMPEG` and `LUMAS` resolve through `shutil.which` with a Kdenlive-bundle fallback.
-  - The selected scenes exist only as an in-memory list inside `write_project`.
-  - `len(shots) == len(cuts)-1` holds exactly.
-  - Subprocess calls are already list-form, without a shell.
+  - `choose_shots(catalog, shot_durations)` (l.141). Elle utilise `random.choice` sans graine (l.165) et est appelée dans `write_project` (l.253).
+  - `output_path_for` et `next_output_path`: versionnage et non-écrasement.
+  - `write_project` (l.197): écrit le XML MLT/Kdenlive avec `open(..., "x")` (l.338). `kdenlive:docproperties.version = "1.1"` est le format de document, pas la version du logiciel.
+- **`retag_date.py`** (environ 175 lignes) n'est pas touché. Son motif aperçu par défaut puis `--apply` est le précédent UX de la maison.
+- **`requirements.txt`** est entièrement figé et ne contient ni GUI ni framework de test. `.gitignore` ignore `__pycache__/`, `.venv/`, `*.mp3`, `.idea/` et `*.iml`.
+- **Faits utiles aux étapes suivantes:**
+  - Le worktree ne contient ni fichier de spec, ni `tests/`, ni `CHANGELOG.md`, ni `AGENTS.md`, ni chaîne de version logicielle.
+  - `docs/` ne contient que `plans/` et `tasks/`.
+  - `FFMPEG` et `LUMAS` se résolvent par `shutil.which`, avec un repli sur le bundle Kdenlive.
+  - Les scènes sélectionnées n'existent qu'en mémoire, dans une liste locale de `write_project`.
+  - `len(shots) == len(cuts)-1` tient exactement.
+  - Les appels subprocess sont déjà en forme de liste, sans shell.
 
 ## Lessons from earlier reviews
 
-Five classes of error from earlier refused runs apply here. Each has a rule and an acceptance check that prevents it from the first increment.
+Cinq classes d'erreurs de runs refusés précédemment s'appliquent ici. Chacune a une règle et un contrôle d'acceptation qui l'évite dès le premier incrément.
 
-1. **Implemented but never wired to an operator-visible surface** (R-OG-70: `explain_difference` was unit-tested but never called).
-   - Rule: every feature must be reachable end to end from the CLI or UI.
-   - Check AC-T2: `python auto_beat.py --preview …` is exercised as a subprocess driving a real generation. Internals-only tests are not enough.
-2. **Records claiming tests that were not run, or figures that do not reproduce** (contradictory VERIFY and release notes; a wrong recorded cause of failures; counts typed instead of measured).
-   - Rule: regenerate every test count and figure by running the suite, and record the exact command. Never type a figure by hand. Verify the cause of any failure before recording it.
-   - Check AC-T1: test counts in docs come from pasted run output. A hermetic test environment must not hide installed packages such as pytest.
-3. **Carrier or doc sentences diverging from the tree** (wrong counts, stale line references, claims the tree contradicts).
-   - Rule: cross-check every number and claim in the specs and README against the code constants. Specs pin behavior, not line numbers.
-   - Check AC-S1, AC-S2 and AC-S3: spec CLI tables are diffed against `--help`, spec parameters against the `CONFIGURATION` block, and the spec file is grepped for the verbatim F1–F4, E1–E7 and mapping content.
-4. **Missing served-surface tests** (R-OG-82.x).
-   - Rule: tests cover the served surface (subprocess CLI invocation and `--help`), not only internals.
-   - Check AC-T2.
-5. **Private data in plan and record files** (a user name appeared in an earlier plan file).
-   - Rule: no user name, email or absolute personal path in specs, README, CHANGELOG or notes.
-   - Check AC-D1: grep the delivered docs for the account name and email.
+1. **Implémenté mais jamais relié à une surface visible de l'opérateur** (R-OG-70: `explain_difference` était testée unitairement mais jamais appelée).
+   - Règle: toute fonctionnalité doit être atteignable de bout en bout depuis la CLI ou l'UI.
+   - Contrôle AC-T2: `python auto_beat.py --preview …` est exécuté comme sous-processus sur une vraie génération. Des tests limités aux internes ne suffisent pas.
+2. **Enregistrements annonçant des tests non exécutés, ou des chiffres non reproductibles** (notes VERIFY et de version contradictoires, cause d'échec erronée, comptes saisis à la main).
+   - Règle: régénérer chaque compte de tests et chaque chiffre en lançant la suite, et consigner la commande exacte. Ne jamais taper un chiffre à la main. Vérifier la cause de tout échec avant de l'enregistrer.
+   - Contrôle AC-T1: les comptes dans les docs viennent d'une sortie de run collée. Un environnement de test hermétique ne doit pas masquer des paquets installés comme pytest.
+3. **Phrases de documentation divergentes de l'arbre** (comptes faux, références de ligne périmées, affirmations que l'arbre contredit).
+   - Règle: recouper chaque nombre et chaque affirmation des specs et du README avec les constantes du code. Les specs figent des comportements, pas des numéros de ligne.
+   - Contrôles AC-S1, AC-S2 et AC-S3: les tableaux CLI des specs sont comparés à `--help`, les paramètres au bloc `CONFIGURATION`, et le fichier de spec est parcouru pour y trouver mot pour mot F1–F4, E1–E7 et la table de correspondance.
+4. **Tests de surface servie manquants** (R-OG-82.x).
+   - Règle: les tests couvrent la surface servie (appel CLI en sous-processus et `--help`), pas seulement les internes.
+   - Contrôle AC-T2.
+5. **Données privées dans les fichiers de plan et d'enregistrement** (un nom d'utilisateur est apparu dans un plan précédent).
+   - Règle: aucun nom d'utilisateur, e-mail ni chemin personnel absolu dans les specs, le README, le CHANGELOG ou les notes.
+   - Contrôle AC-D1: chercher dans les docs livrées le nom du compte et l'e-mail.
 
 ## Scope
 
 In scope:
-1. `docs/spec-v1.0.0-current.md`, the current specs, written first.
-2. `docs/spec-v1.1.0.md`, the evolved specs.
-3. A refactor of `auto_beat.py`: hoist shot planning out of `write_project`, add `--seed`, add `-p/--preview`.
-4. A new `preview_ui.py`: a tkinter window showing the selected scenes with thumbnails and Garder, Exclure, Remplacer, Confirmer and Annuler.
-5. A pytest suite for pure functions and the CLI surface.
-6. A README section and `CHANGELOG.md`.
+1. `docs/spec-v1.0.0-current.md`, les specs actuelles, écrites en premier.
+2. `docs/spec-v1.1.0.md`, les specs évoluées.
+3. Un refactor de `auto_beat.py`: sortir la planification des plans de `write_project`, ajouter `--seed`, ajouter `-p/--preview`.
+4. Un nouveau `preview_ui.py`: une fenêtre tkinter montrant les scènes sélectionnées avec vignettes et Garder, Exclure, Remplacer, Confirmer et Annuler.
+5. Une suite pytest pour les fonctions pures et la surface CLI.
+6. Une section README et `CHANGELOG.md`.
 
 Out of scope:
-- Changes to the beat and transition algorithms.
+- Les changements des algorithmes de beats et de transitions.
 - `retag_date.py`.
-- The MLT/Kdenlive document format.
-- New third-party runtime dependencies.
-- Remote or multi-user access.
-- A selection-persistence sidecar JSON (deferred).
-- In-UI playback-command selection (`--player`).
+- Le format de document MLT/Kdenlive.
+- De nouvelles dépendances d'exécution tierces.
+- L'accès distant ou multi-utilisateur.
+- Un JSON de persistance de la sélection (reporté).
+- La sélection de la commande de lecture dans l'UI (`--player`).
 
 ## Decisions (material)
 
-- **D1: Interface is a tkinter (stdlib) window.**
-  - The operator delegated the choice.
-  - It adds no dependency and gives a real interface to launch.
-  - Rejected: a local web UI, a rendered MP4 or contact sheet, and Kdenlive as the preview.
-- **D2: The launch command is the `-p`/`--preview` flag** on the existing `auto_beat.py` argparse, composable with `-d/-m/-o`.
-  - There is no subcommand, so it is backward compatible and the headless default is unchanged.
-  - This is the prudent, reversible reading of "lancer/sélectionner la commande de l'interface". The in-UI `--player` reading is out of v1.1.0.
-- **D3: `--seed N` is optional.**
-  - It seeds `random` before shot planning. The default `None` keeps v1.0 random behavior.
-  - The seed used is echoed in the run log, so the preview and the written project match.
-- **D4: Docs.**
-  - `docs/spec-v1.0.0-current.md` comes first, then `docs/spec-v1.1.0.md`, both in French like the README. CLI help stays in English.
-  - `CHANGELOG.md` anchors "v1.0.0 = current HEAD", so the document format "1.1" is never confused with software v1.1.0.
-  - Output `_vNN` numbering stays independent of the software version.
-- **D5: The preview is non-destructive.**
-  - Nothing is written before Confirmer.
-  - Thumbnails go to `tempfile.mkdtemp`, never to the rush folder.
-  - The project write keeps `"x"` mode and `_vNN` versioning.
-- **D6: Tests.** pytest is a dev dependency only, in a new `requirements-dev.txt`. `requirements.txt` is unchanged.
-- **D7: Exit codes on the preview path.**
+- **D1: l'interface est une fenêtre tkinter (stdlib).**
+  - L'opérateur a délégué le choix.
+  - Elle n'ajoute aucune dépendance et fournit une vraie interface à lancer.
+  - Rejetés: une UI web locale, une vidéo rendue ou une planche-contact, et Kdenlive comme aperçu.
+- **D2: la commande de lancement est le drapeau `-p`/`--preview`** de l'argparse existant de `auto_beat.py`, combinable avec `-d/-m/-o`.
+  - Il n'y a pas de sous-commande, donc la compatibilité descendante est préservée et le défaut sans interface est inchangé.
+  - C'est la lecture prudente et réversible de « lancer/sélectionner la commande de l'interface ». La lecture `--player` dans l'UI est hors v1.1.0.
+- **D3: `--seed N` est optionnel.**
+  - Il initialise `random` avant la planification des plans. Le défaut `None` garde le comportement aléatoire de la v1.0.
+  - La graine utilisée est écrite dans le journal, pour que l'aperçu et le projet écrit coïncident.
+- **D4: documentation.**
+  - `docs/spec-v1.0.0-current.md` vient d'abord, puis `docs/spec-v1.1.0.md`, tous deux en français comme le README. L'aide CLI reste en anglais.
+  - `CHANGELOG.md` ancre « v1.0.0 = HEAD actuel », pour ne jamais confondre le format de document « 1.1 » avec le logiciel v1.1.0.
+  - La numérotation `_vNN` des sorties reste indépendante de la version du logiciel.
+- **D5: l'aperçu n'est pas destructif.**
+  - Rien n'est écrit avant Confirmer.
+  - Les vignettes vont dans `tempfile.mkdtemp`, jamais dans le dossier des rushs.
+  - L'écriture du projet garde le mode `"x"` et le versionnage `_vNN`.
+- **D6: tests.** pytest est une dépendance de développement uniquement, dans un nouveau `requirements-dev.txt`. `requirements.txt` est inchangé.
+- **D7: codes de sortie du chemin d'aperçu.**
 
-  | Code | Meaning |
+  | Code | Sens |
   |---|---|
-  | 0 | Success or cancel |
-  | 1 | Hard analysis failure (empty catalog or zero cuts) |
-  | 2 | Soft input errors (missing folder, music, videos or ffmpeg; argparse) |
-  | 3 | No display or no tkinter |
+  | 0 | Succès ou annulation |
+  | 1 | Échec dur d'analyse (catalogue vide ou zéro coupe) |
+  | 2 | Erreurs d'entrée douces (dossier, musique, vidéos ou ffmpeg manquants; argparse) |
+  | 3 | Pas d'affichage ou pas de tkinter |
 
-  Exit behavior on the headless path is unchanged.
+  Le comportement de sortie du chemin sans interface est inchangé.
 
 ## Task order, ownership and the acp-tasks block
 
@@ -176,147 +178,147 @@ Out of scope:
 }
 ```
 
-### P1-spec-current: Write the current (v1.0.0) specs
-Owner: spec_specialist and documentalist.
-- Write `docs/spec-v1.0.0-current.md`, describing only today's observable behavior. Include no feature content.
-- Cover the CLI tables of both scripts.
-- Cover the pipeline parameters:
-  - 4 beats per shot, with a minimum of 0.8 s;
-  - 33/66 percentiles;
-  - ×1.25 rise;
-  - 12/18/36 frames;
-  - the >3 s catalog filter;
-  - the top-50% action moments.
-- Cover the ordering rule, output format and versioning, retag semantics, exit behavior, and a note that the output is non-deterministic.
-- Acceptance AC-S1:
-  - Every flag and default matches `--help` exactly.
-  - Every parameter matches the `CONFIGURATION` block.
-  - A grep for "preview" returns nothing.
+### P1-spec-current: écrire les specs actuelles (v1.0.0)
+Owner: spec_specialist et documentalist (claude/sonnet).
+- Écrire `docs/spec-v1.0.0-current.md`, qui décrit seulement le comportement observable aujourd'hui. Ne pas y mettre de contenu de la nouvelle fonctionnalité.
+- Couvrir les tableaux CLI des deux scripts.
+- Couvrir les paramètres du pipeline:
+  - 4 temps par plan, minimum 0,8 s;
+  - percentiles 33/66;
+  - montée ×1,25;
+  - 12/18/36 images;
+  - le filtre de catalogue à plus de 3 s;
+  - les 50 % meilleurs moments d'action.
+- Couvrir la règle d'ordre, le format et le versionnage de sortie, la sémantique de retag, le comportement de sortie, et une note disant que la sortie est non déterministe.
+- Acceptation AC-S1:
+  - Chaque option et chaque défaut correspondent exactement à `--help`.
+  - Chaque paramètre correspond au bloc `CONFIGURATION`.
+  - Un grep de « preview » ne renvoie rien.
 
-### P2-spec-v1.1.0: Write the evolved v1.1.0 specs
-Owner: spec_specialist, architect, and ux_analyst/ui_designer for the flow contract. It depends on P1 so the diff is reviewable.
-- Document D1–D7, the preview flow F1–F4, the error states E1–E7 and the acceptance mapping.
-- The file itself must contain, verbatim and not by reference:
-  - F1–F4, each with trigger, preconditions, system actions, resulting state and reachable surface.
-  - E1–E7 with the exact message text and the exit code per D7.
-  - A complete 10-row table mapping AC-1..AC-10 to AC-P1..AC-P5. The mapping is a total function and is surjective onto AC-P1..P5. A strict injection is impossible with 10 sources and 5 targets.
-- Acceptance AC-S2: `git diff docs/spec-v1.0.0-current.md docs/spec-v1.1.0.md` shows changes only in the preview and CLI sections. Every new command copy-pastes.
-- Acceptance AC-S3: the file contains the literal strings F1–F4, E1–E7 and AC-1..AC-10, plus the 10-row table. P2 fails if any of them is present only by reference, link, quote or incorporation of another document.
+### P2-spec-v1.1.0: écrire les specs évoluées v1.1.0
+Owner: spec_specialist, architect, et ux_analyst/ui_designer pour le contrat de flux. Dépend de P1 pour que le diff soit relisible.
+- Documenter D1–D7, le flux d'aperçu F1–F4, les états d'erreur E1–E7 et la table de correspondance d'acceptation.
+- Le fichier doit contenir, mot pour mot et non par renvoi:
+  - F1–F4, chacun avec déclencheur, préconditions, actions système, état résultant et surface atteignable.
+  - E1–E7 avec le texte exact du message et le code de sortie selon D7.
+  - Une table complète de 10 lignes reliant AC-1..AC-10 à AC-P1..AC-P5. La correspondance est une fonction totale et surjective sur AC-P1..P5. Une injection stricte est impossible avec 10 sources et 5 cibles.
+- Acceptation AC-S2: `git diff docs/spec-v1.0.0-current.md docs/spec-v1.1.0.md` ne montre de changements que dans les sections aperçu et CLI. Chaque nouvelle commande se copie-colle.
+- Acceptation AC-S3: le fichier contient les chaînes littérales F1–F4, E1–E7 et AC-1..AC-10, plus la table de 10 lignes. P2 échoue si l'une d'elles n'est présente que par référence, lien, citation ou incorporation d'un autre document.
 
-### P3-core-refactor: Refactor auto_beat.py (analysis/plan/write split, --seed, --preview wiring)
-Owner: developer and architect.
-- Hoist shot planning into `compute_shots(catalog, durations)`, which holds today's `choose_shots` body.
-- Keep `write_project(..., shots=None)` working with the old call signature.
-- Add `--seed`, echoed in the log, and `-p/--preview`.
-- Import `preview_ui` lazily, only in the preview branch.
-- Let `analyze_beats` optionally return `beat_times` for the timeline grid, backward-compatibly.
-- Acceptance AC-R1:
-  - `python auto_beat.py -d X -m Y` on a fixture produces the same `.kdenlive` structure as v1.0.
-  - `--help` lists the new flags.
-  - `import auto_beat` never imports tkinter.
-  - `retag_date.py` and `requirements.txt` are unchanged.
+### P3-core-refactor: refactorer auto_beat.py (séparation analyse/plan/écriture, --seed, câblage --preview)
+Owner: developer (vibe/mistral-large-4-0) et architect.
+- Sortir la planification des plans dans `compute_shots(catalog, durations)`, qui reprend le corps actuel de `choose_shots`.
+- Garder `write_project(..., shots=None)` compatible avec l'ancienne signature d'appel.
+- Ajouter `--seed`, écrit dans le journal, et `-p/--preview`.
+- Importer `preview_ui` paresseusement, seulement dans la branche d'aperçu.
+- Laisser `analyze_beats` renvoyer en option `beat_times` pour la grille de la timeline, de façon rétrocompatible.
+- Acceptation AC-R1:
+  - `python auto_beat.py -d X -m Y` sur un jeu d'essai produit la même structure `.kdenlive` qu'en v1.0.
+  - `--help` liste les nouvelles options.
+  - `import auto_beat` n'importe jamais tkinter.
+  - `retag_date.py` et `requirements.txt` sont inchangés.
 
-### P4-preview-ui: Build preview_ui.py (tkinter preview window)
-Owner: developer and ui_designer, working from the UX flow contract.
-- It depends on P3, because it needs `compute_shots` and the CLI wiring. It also owns the call-site edit in `auto_beat.py`.
-- Window title: `Aperçu des plans — {music} — {N} plans sur {M} rushs`.
-- Timeline: a Canvas with the beat grid, cut markers and numbered segments.
-- Shot list: scrollable cards. Each card has:
-  - a 160×90 PNG thumbnail from a single ffmpeg frame, written to a temp dir;
-  - the source name;
-  - in/out times in mm:ss.s;
-  - the position;
-  - the duration in beats.
-- Per-shot actions: Garder, Exclure and Remplacer. Remplacer re-rolls within the same slice and honors `--seed`.
-- Global actions: Tout régénérer, Confirmer and Annuler.
-- The UI uses French labels, a defined keyboard order, and status that does not rely on color alone.
-- E1–E7 are handled with the D7 exit codes.
-- Confirmer calls `write_project` with the edited shots. Annuler writes nothing.
-- Acceptance AC-P1..P5:
-  - The window lists exactly `len(cuts)-1` shots.
-  - Exclure then Confirmer yields N−1 clips in the XML.
-  - Annuler creates no file.
-  - A headless run (E7) prints a console message and exits 3.
-  - A thumbnail failure shows a placeholder and never crashes.
-  - The rush folder is untouched.
-  - Each AC-P cites the AC-x ids it executes, via the P2 mapping table.
+### P4-preview-ui: construire preview_ui.py (fenêtre d'aperçu tkinter)
+Owner: developer et ui_designer, à partir du contrat de flux UX.
+- Dépend de P3, car il lui faut `compute_shots` et le câblage CLI. Il possède aussi l'édition du site d'appel dans `auto_beat.py`.
+- Titre de fenêtre: `Aperçu des plans — {music} — {N} plans sur {M} rushs`.
+- Timeline: un Canvas avec la grille des temps, les repères de coupe et les segments numérotés.
+- Liste des plans: cartes défilantes. Chaque carte contient:
+  - une vignette PNG 160×90 issue d'une seule image ffmpeg, écrite dans un dossier temporaire;
+  - le nom de la source;
+  - les temps d'entrée et de sortie en mm:ss.s;
+  - la position;
+  - la durée en temps.
+- Actions par plan: Garder, Exclure et Remplacer. Remplacer retire un nouveau tirage dans la même tranche et respecte `--seed`.
+- Actions globales: Tout régénérer, Confirmer et Annuler.
+- L'UI utilise des libellés français, un ordre clavier défini et un statut qui ne repose pas sur la couleur seule.
+- E1–E7 sont gérés avec les codes de sortie D7.
+- Confirmer appelle `write_project` avec les plans édités. Annuler n'écrit rien.
+- Acceptation AC-P1..P5:
+  - La fenêtre liste exactement `len(cuts)-1` plans.
+  - Exclure puis Confirmer donne N−1 clips dans le XML.
+  - Annuler ne crée aucun fichier.
+  - Une exécution sans affichage (E7) affiche un message console et sort avec 3.
+  - Un échec de vignette montre un substitut et ne plante jamais.
+  - Le dossier des rushs reste intact.
+  - Chaque AC-P cite les ids AC-x qu'il exécute, via la table de correspondance de P2.
 
-### P5-tests: pytest suite
-Owner: tester. It depends on P4.
-- Unit tests for pure functions use synthetic catalogs and need no ffmpeg, GPU or librosa. They cover:
-  - sort keys;
-  - `output_path_for` and `next_output_path`;
-  - `compute_shots` with a fixed seed;
-  - the XML structure of `write_project`.
-- CLI subprocess tests cover:
+### P5-tests: suite pytest
+Owner: tester (vibe/mistral-large-4-0). Dépend de P4.
+- Les tests unitaires des fonctions pures utilisent des catalogues synthétiques et n'exigent ni ffmpeg, ni GPU, ni librosa. Ils couvrent:
+  - les clés de tri;
+  - `output_path_for` et `next_output_path`;
+  - `compute_shots` avec une graine fixe;
+  - la structure XML de `write_project`.
+- Les tests CLI en sous-processus couvrent:
   - `--help`;
-  - `_v01`/`_v02` versioning and never-overwrite;
-  - preview error paths, including E7 with exit 3 when there is no display;
-  - `--preview` end to end.
-- Logic-layer tests for `preview_ui` run without opening a display.
-- Acceptance:
-  - AC-T1: counts in docs come from pasted run output.
-  - AC-T2: served-surface CLI tests exist.
-  - AC-T3: the suite passes with `CUDA_VISIBLE_DEVICES=""`.
+  - le versionnage `_v01`/`_v02` et le non-écrasement;
+  - les chemins d'erreur de l'aperçu, dont E7 avec sortie 3 sans affichage;
+  - `--preview` de bout en bout.
+- Les tests de la couche logique de `preview_ui` tournent sans ouvrir d'affichage.
+- Acceptation:
+  - AC-T1: les comptes dans les docs viennent d'une sortie de run collée.
+  - AC-T2: des tests CLI de surface servie existent.
+  - AC-T3: la suite passe avec `CUDA_VISIBLE_DEVICES=""`.
 
-### P6-docs-readme: README and CHANGELOG
-Owner: documentalist and ux_analyst. It depends on P2 and P4.
-- Add the `--preview` and `--seed` rows to the README parameter table.
-- Add a short French section "Aperçu des plans (`--preview`)".
-- Create `CHANGELOG.md` with the `1.0.0` baseline anchor and a `1.1.0` entry.
-- Link the two spec files.
-- Acceptance AC-D1:
-  - README commands match `--help`.
-  - Links resolve.
-  - No other file is touched.
-  - No personal name or email appears in the docs.
+### P6-docs-readme: README et CHANGELOG
+Owner: documentalist et ux_analyst. Dépend de P2 et P4.
+- Ajouter les lignes `--preview` et `--seed` au tableau des paramètres du README.
+- Ajouter une courte section française « Aperçu des plans (`--preview`) ».
+- Créer `CHANGELOG.md` avec l'ancre de base `1.0.0` et une entrée `1.1.0`.
+- Relier les deux fichiers de spec.
+- Acceptation AC-D1:
+  - Les commandes du README correspondent à `--help`.
+  - Les liens se résolvent.
+  - Aucun autre fichier n'est touché.
+  - Aucun nom ni e-mail personnel n'apparaît dans les docs.
 
 ## Shared files that force serial work
 
-`auto_beat.py` is declared in the `files` of both **P3-core-refactor** and **P4-preview-ui**.
-- P3 does the pipeline split, `--seed`, the `--preview` flag and the lazy import.
-- P4 does the import call site and the preview invocation in `generate_kdenlive` and `main`.
+`auto_beat.py` est déclaré dans les `files` de **P3-core-refactor** et de **P4-preview-ui**.
+- P3 fait la séparation du pipeline, `--seed`, le drapeau `--preview` et l'import paresseux.
+- P4 fait le site d'appel de l'import et l'invocation de l'aperçu dans `generate_kdenlive` et `main`.
 
-Both tasks edit this one file, so P4 must run after P3. `depends_on` enforces this, and they cannot run in parallel. All other tasks own disjoint files and may run in parallel once their dependencies are met. P5 and P6 both depend on P4 and touch disjoint files, so they can run in parallel.
+Les deux tâches modifient ce même fichier, donc P4 doit passer après P3. `depends_on` l'impose et elles ne peuvent pas tourner en parallèle. Les autres tâches possèdent des fichiers disjoints et peuvent tourner en parallèle une fois leurs dépendances satisfaites. P5 et P6 dépendent toutes deux de P4 et touchent des fichiers disjoints, donc elles peuvent tourner en parallèle.
 
 ## Acceptance checks (summary)
 
-- **AC-S1/S2/S3 (P1, P2):** spec tables are compared with `--help`, and spec parameters with the `CONFIGURATION` constants. The v1.0.0→v1.1.0 diff stays confined to the preview sections. F1–F4, E1–E7 and the mapping are present verbatim in `docs/spec-v1.1.0.md`.
-- **AC-R1 (P3):** a headless run produces the same XML structure, `_v01`/`_v02` versioning and never-overwrite. `retag_date.py` and `requirements.txt` are unchanged.
+- **AC-S1/S2/S3 (P1, P2):** les tableaux de spec sont comparés à `--help`, et les paramètres aux constantes `CONFIGURATION`. Le diff v1.0.0→v1.1.0 reste confiné aux sections d'aperçu. F1–F4, E1–E7 et la correspondance sont présents mot pour mot dans `docs/spec-v1.1.0.md`.
+- **AC-R1 (P3):** une exécution sans interface produit la même structure XML, le même versionnage `_v01`/`_v02` et le même non-écrasement. `retag_date.py` et `requirements.txt` sont inchangés.
 - **AC-P1..P5 (P4):**
-  - The shot count equals `len(cuts)-1`.
-  - The preview matches the written project under `--seed`.
-  - Exclure and Annuler behave as specified.
-  - Exit codes 2, 1 and 3 appear on the E1–E7 paths.
-  - No file is written before Confirmer.
-  - Thumbnails live only in the temp dir.
-- **AC-T1..T3 (P5):** counts are regenerated from a real run, CLI subprocess tests exist, and the CPU-only suite passes.
-- **AC-D1 (P6):** the README matches `--help`, links resolve, and no personal data appears.
+  - Le nombre de plans vaut `len(cuts)-1`.
+  - L'aperçu coïncide avec le projet écrit sous `--seed`.
+  - Exclure et Annuler se comportent comme spécifié.
+  - Les codes de sortie 2, 1 et 3 apparaissent sur les chemins E1–E7.
+  - Aucun fichier n'est écrit avant Confirmer.
+  - Les vignettes ne vivent que dans le dossier temporaire.
+- **AC-T1..T3 (P5):** les comptes sont régénérés par un vrai run, des tests CLI de surface servie existent, et la suite sur CPU seul passe.
+- **AC-D1 (P6):** le README correspond à `--help`, les liens se résolvent et aucune donnée personnelle n'apparaît.
 
 ## Role contributions (this review)
 
-- **team_lead** (claude/sonnet): the recorded answers are reused. Verdict READY, zero blocking items, D1 tkinter endorsed, R-OG-81.2 passes.
-- **ux_analyst** (claude/sonnet): the recorded contribution MATCHES the scope. It covers F1–F4, `-p/--preview`, `--seed`, E1–E7, the selection actions, French labels, read-only-until-Confirmer and specs-first order.
-- **ui_designer** (claude/sonnet): the recorded contribution MATCHES the scope and the code. It covers the wireframe, timeline, thumbnails, AC-1..AC-10 and E1–E7/exit codes. The AC mapping and E-state enumeration it flagged are closed by P2 and AC-S3.
-- **spec_specialist** (claude/sonnet): recorded. The task block passes R-OG-81.2, and the P2 verbatim contract is implementation-precise.
-- **analyst, architect, developer, tester, documentalist** (reused recorded input): requirements, module layout, feasibility, test strategy and doc structure are consistent. No contradiction was found.
-- **dba_dwh_specialist** (vibe/mistral-large-4-0): no impact. There is no database, warehouse or pipeline. Only local files are involved. Recorded without a subagent, as the dev phase allows.
-- **itso** (claude/sonnet): no impact. This is a single-user local tool. tkinter is in-process, so there is no network listener. There are no secrets and no new third-party service. Subprocess calls use list-form arguments without a shell. The thumbnail temp dir is outside the rush folder. Recorded without a subagent.
-- **operator_delegate** (vibe/mistral-large-4-0): no impact. No operator-delegated decision remains open.
+- **team_lead** (claude/sonnet): réponses enregistrées reprises. Verdict READY, zéro point bloquant, tkinter (D1) approuvé, R-OG-81.2 passe.
+- **ux_analyst** (claude/sonnet): la contribution enregistrée CORRESPOND au périmètre. Elle couvre F1–F4, `-p/--preview`, `--seed`, E1–E7, les actions de sélection, les libellés français, la lecture seule jusqu'à Confirmer et l'ordre specs d'abord.
+- **ui_designer** (claude/sonnet): la contribution enregistrée CORRESPOND au périmètre et au code. Elle couvre le wireframe, la timeline, les vignettes, AC-1..AC-10 et E1–E7 avec leurs codes de sortie. La correspondance AC et l'énumération des états E qu'elle avait signalées sont closes par P2 et AC-S3.
+- **spec_specialist** (claude/sonnet): enregistré. Le bloc de tâches passe R-OG-81.2, et le contrat mot pour mot de P2 est assez précis pour être implémenté.
+- **analyst, architect, developer, tester, documentalist** (entrées enregistrées reprises): exigences, découpage des modules, faisabilité, stratégie de test et structure documentaire sont cohérents. Aucune contradiction trouvée.
+- **dba_dwh_specialist** (vibe/mistral-large-4-0): sans impact. Il n'y a ni base de données, ni entrepôt, ni pipeline de données. Seuls des fichiers locaux sont concernés. Enregistré sans sous-agent, comme la phase dev le permet.
+- **itso** (claude/sonnet): sans impact. Outil local mono-utilisateur. tkinter tourne dans le processus, donc il n'y a pas d'écoute réseau. Il n'y a ni secret ni nouveau service tiers. Les appels subprocess utilisent des arguments en liste, sans shell. Le dossier temporaire des vignettes est hors du dossier des rushs. Enregistré sans sous-agent.
+- **operator_delegate** (vibe/mistral-large-4-0): sans impact. Aucune décision déléguée à l'opérateur n'est encore ouverte.
 
 ## Reservations (dev phase, non-blocking)
 
-- **RS-1:** The console role files under `/mnt/c/DEV/AcpGenerator/` were unreadable in some earlier sandboxes, so those waves took role rules from the run brief. The owner is the console. Reopen the item if a role file contradicts a recorded contribution.
-- **RS-2:** The `--player` reading of "la commande de l'interface" is deferred. Reopen it if the operator wants in-UI player selection.
-- **RS-3:** This step could write and commit no file, because plan mode was active. The decisions file already carries the prior records, so nothing was lost. The owner is the console.
+- **RS-1:** Les fichiers de rôle de la console sous `/mnt/c/DEV/AcpGenerator/` étaient illisibles dans certains bacs à sable précédents, donc ces vagues ont pris les règles de rôle dans le brief du run. Propriétaire: la console. À rouvrir si un fichier de rôle contredit une contribution enregistrée.
+- **RS-2:** La lecture `--player` de « la commande de l'interface » est reportée. À rouvrir si l'opérateur veut choisir le lecteur dans l'UI.
+- **RS-3:** Cette étape n'a pu ni écrire ni committer de fichier, car le mode plan était actif. Le fichier de décisions porte déjà les enregistrements précédents, donc rien n'est perdu. Propriétaire: la console.
 
 ## For the operator to ratify or authorize
 
-1. **D1:** tkinter as the preview interface (your delegated choice). It can be reversed only before P4 starts.
-2. **D2:** "lancer/sélectionner la commande de l'interface" read as the `-p/--preview` CLI flag. In-UI playback-command selection (`--player`) stays out of v1.1.0.
-3. **Scope exclusions:** no sidecar JSON, no algorithm changes, `retag_date.py` and the document format untouched, and no new runtime dependencies.
-4. **D4:** French for the spec docs and the README section, English for the CLI help.
-5. **D3:** `--seed` optional, with default `None` so v1.0 random behavior is preserved.
-6. **AC-S3 archival choice:** archive the role reports under `docs/tasks/`, or accept `docs/spec-v1.1.0.md` as the canonical contract.
+1. **D1:** tkinter comme interface d'aperçu (votre choix délégué). Réversible seulement avant le début de P4.
+2. **D2:** « lancer/sélectionner la commande de l'interface » lu comme le drapeau CLI `-p/--preview`. La sélection de la commande de lecture dans l'UI (`--player`) reste hors v1.1.0.
+3. **Exclusions de périmètre:** pas de JSON annexe, pas de changement d'algorithme, `retag_date.py` et le format de document intacts, aucune nouvelle dépendance d'exécution.
+4. **D4:** français pour les docs de spec et la section README, anglais pour l'aide CLI.
+5. **D3:** `--seed` optionnel, défaut `None`, pour préserver le comportement aléatoire de la v1.0.
+6. **Choix d'archivage AC-S3:** archiver les rapports de rôle sous `docs/tasks/`, ou accepter `docs/spec-v1.1.0.md` comme contrat canonique.
 
-No material decision or required-role gap remains unresolved.
+Aucune décision matérielle ni lacune de rôle requis ne reste non résolue.
