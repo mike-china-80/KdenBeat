@@ -2,6 +2,18 @@
 
 Toutes les évolutions notables de montage_beat sont notées ici.
 
+## [1.4.1]
+
+> Développée en dehors d'ACP : vérifications à faire, voir [la spécification](docs/spec-v1.4.1.md), §6.
+
+### Ajouté
+- Plusieurs morceaux : `-m` peut être répété, et l'aperçu propose « Ajouter un morceau… ».
+- Aperçu : boutons ◀ ▶ pour décaler un extrait, « Combler les trous », retrait d'un plan à la troisième exclusion, « + » dans les trous de la frise, échange de blocs par glisser-déposer, zoom et ascenseur horizontal, ouverture en plein écran.
+
+### Corrigé
+- L'aperçu reçoit les vraies transitions (la frise n'affichait que des coupes franches).
+- Le message « Trou restant » est recalculé après chaque modification.
+
 ## [1.4.0]
 
 ### Ajouté

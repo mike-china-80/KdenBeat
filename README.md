@@ -56,7 +56,7 @@ Le code est dans [auto_beat.py](auto_beat.py). Le dossier, la musique et la sort
 | Paramètre | Rôle | Valeur par défaut |
 |---|---|---|
 | `-d`, `--dir` | dossier des rushs GoPro, sans les sous-dossiers | aucun : dérivé du projet repris avec `-r`, sinon le dossier de travail intégré |
-| `-m`, `--music` | nom du MP3 dans ce dossier, ou chemin complet | `Kaiser Chiefs - Na Na Na Na Naa (Official Video).mp3` |
+| `-m`, `--music` | nom du MP3 dans ce dossier, ou chemin complet ; répète `-m` pour enchaîner plusieurs morceaux | `Kaiser Chiefs - Na Na Na Na Naa (Official Video).mp3` |
 | `-o`, `--output` | nom ou chemin complet du projet à créer | `montage_ski_beat_vXX.kdenlive` dans le dossier des rushs |
 | `--seed` | graine entière pour reproduire la sélection des plans | aucune (tirage aléatoire) |
 | `-p`, `--preview` | ouvre la fenêtre d'aperçu des plans avant d'écrire le projet | désactivé |
@@ -112,11 +112,17 @@ Chaque coupe de la timeline est ornée d'un marqueur de transition dans une band
 Chaque carte permet aussi de :
 
 * **Lire** / **Arrêter** : joue exactement l'extrait du plan (de son entrée à entrée + durée) avec `ffplay`, ou à défaut via le lecteur du système. Le son lu est celui de la **vidéo source**, pas celui de la musique. Cela fonctionne aussi sur un plan exclu, une seule lecture est active à la fois, et si aucun lecteur n'est disponible le bouton est désactivé (« Lecture indisponible ») ;
+* La fenêtre s'ouvre agrandie sur tout l'écran.
+* **◀** / **▶** : décale le début et la fin du plan de 0,5 s dans la vidéo, sans changer sa durée ni sa place sur le rythme.
+* **Exclure** trois fois le même plan le retire : le plan précédent est allongé à sa place (si sa vidéo est assez longue).
+* **Combler les trous** : redonne à chaque plan sa durée complète et remplit les emplacements vides, de préférence avec un extrait filmé entre les deux plans voisins.
+* **Frise :** clique sur le **+** vert d'un trou pour le remplir ; glisse un bloc sur un autre pour les échanger (ou sur un trou pour l'y déplacer) ; **Zoom +** / **Zoom −** (ou Ctrl + molette) avec l'ascenseur horizontal.
+* **Ajouter un morceau…** : enchaîne une chanson après la musique actuelle. Tous les plans sont alors retirés au sort sur la nouvelle durée, **les réglages faits dans la fenêtre sont perdus** : ajoute les morceaux avant de retoucher. Le mélange est enregistré dans le dossier des vidéos (`mix_….flac`).
 * **−** / **+** autour de la durée : allonge ou réduit le plan par pas de **0,5 s** (minimum 0,5 s). **Remplacer** re-borne la durée sur la nouvelle source ; **Garder** après **Exclure** et **Tout régénérer** réinitialisent les durées. Deux boutons **Avant** / **Après**, placés après `+`, choisissent la direction de l'allongement : **Après** (défaut) augmente la durée à début fixe ; **Avant** recule le début à fin fixe et augmente la durée d'autant, plafonné à début 0 s — le pas partiel restant est absorbé dans la durée et un marqueur `(début)` s'affiche — et sans jamais chevaucher un plan gardé. L'option active porte un marqueur texte (`✓ Avant` / `✓ Après`), jamais la seule couleur. **−** rogne toujours la fin, quelle que soit la direction. La direction revient à **Après** (début tiré restauré) sur « Garder » après « Exclure », « Remplacer », « Tout régénérer » et à l'ouverture d'une reprise ; elle n'est jamais écrite dans le projet.
 
 Avec `--seed N`, la sélection est reproductible : la graine est affichée dans la console (`Seed: N`). Sans `--preview` ni `--seed`, le script se comporte comme en 1.0.0. Si aucun affichage ou `tkinter` n'est disponible, le script s'arrête avec le code 3. Un **Ctrl+C** pendant l'analyse des vidéos annule les tâches en attente, affiche `Analysis interrupted: no project written.` et se termine avec le **code 130**, sans écrire de projet.
 
-Spécifications : [version actuelle 1.4.0](docs/spec-v1.4.0.md), [version 1.3.0](docs/spec-v1.3.0.md), [version 1.2.0](docs/spec-v1.2.0.md), [version 1.0.0](docs/spec-v1.0.0-current.md), [version 1.1.0](docs/spec-v1.1.0.md) et [version 1.1.1](docs/spec-v1.1.1.md). Historique : [CHANGELOG.md](CHANGELOG.md).
+Spécifications : [version actuelle 1.4.1](docs/spec-v1.4.1.md) (à vérifier, développée hors ACP), [version 1.4.0](docs/spec-v1.4.0.md), [version 1.3.0](docs/spec-v1.3.0.md), [version 1.2.0](docs/spec-v1.2.0.md), [version 1.0.0](docs/spec-v1.0.0-current.md), [version 1.1.0](docs/spec-v1.1.0.md) et [version 1.1.1](docs/spec-v1.1.1.md). Historique : [CHANGELOG.md](CHANGELOG.md).
 
 ### C. Lancer le script
 1. Place tes fichiers `.MP4` de GoPro et le fichier audio dans `C:\202612_ski`.
