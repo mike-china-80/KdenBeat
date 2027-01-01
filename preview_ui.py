@@ -16,8 +16,19 @@ from tkinter import ttk
 THUMB_WIDTH, THUMB_HEIGHT = 160, 90
 TIMELINE_WIDTH, TIMELINE_HEIGHT = 1000, 70
 KEPT, EXCLUDED = "Gardé", "Exclu"
+KEEP, EXCLUDE = "Garder", "Exclure"
+KEEP_ACTIVE, EXCLUDE_ACTIVE = "✓ Garder", "✗ Exclure"  # D16: the active state is text, never color alone
 PLAY, STOP = "Lire", "Arrêter"
 PLAYER_UNAVAILABLE = "Lecture indisponible"
+REGENERATE_ALL = "Tout régénérer"
+CONFIRM_REGENERATE = "Confirmer la régénération ?"
+CONFIRM_TIMEOUT_MS = 5000     # seconds*1000: the confirm label reverts after 5 s (D15)
+FILL_COMPLETED = "Complété : +{added} plan(s) — la sélection couvre toute la chanson ({song:.1f} s)."
+FILL_HOLE = "Trou restant : {hole:.1f} s — ajoutez des rushs ou gardez des plans plus longs."
+TRANSITION_LEGEND = ("C = coupe sèche · F = fondu (court 0,2 s / long 0,6 s) · B = balayage (0,3 s). "
+                     "Chaque transition peut glisser dans sa bande de slack (± la moitié de sa durée) "
+                     "autour de la coupe : le timing entre transitions n'est pas strict.")
+SLACK_COLOR = "#a04000"       # slack bands: 6.5:1 contrast on white (>= 3:1 non-text, WCAG 1.4.11)
 THUMBNAIL_TIMEOUT = 60    # seconds, per ffmpeg call
 THUMBNAIL_POLL_MS = 50    # UI-thread polling interval for thumbnail jobs
 PLAYBACK_POLL_MS = 200    # UI-thread polling interval for running players
@@ -45,8 +56,9 @@ def format_time(seconds):
 
 def extract_thumbnail(ffmpeg, video_path, seconds, output_path):
     """Writes one 160x90 PNG frame of the video; returns True on success."""
+    # SEC-3 (B-1): the whitelist immediately precedes -i
     command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{seconds:.3f}",
-               "-i", video_path, "-frames:v", "1",
+               "-protocol_whitelist", "file,pipe", "-i", video_path, "-frames:v", "1",
                "-vf", f"scale={THUMB_WIDTH}:{THUMB_HEIGHT}", output_path]
     try:
         result = subprocess.run(command, capture_output=True, timeout=THUMBNAIL_TIMEOUT)
@@ -62,10 +74,10 @@ def resolve_ffplay(ffplay):
 
 def playback_command(ffplay, video_path, start, duration):
     """ffplay argv playing exactly [start, start+duration] of video_path (list argv, never a shell)."""
+    # SEC-3 (B-1): the whitelist immediately precedes -i
     return [ffplay, "-autoexit",
             "-ss", f"{start:.3f}", "-t", f"{duration:.3f}",
-            "-i", video_path,
-            "-protocol_whitelist", "file,pipe"]
+            "-protocol_whitelist", "file,pipe", "-i", video_path]
 
 
 def system_opener():
@@ -94,8 +106,10 @@ def open_with_system(path):
 
 def write_excerpt(ffmpeg, video_path, start, duration, output_path):
     """Cuts [start, start+duration] of video_path into a temp mp4; returns True on success."""
+    # SEC-3 (B-1): the whitelist immediately precedes -i
     command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-               "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", video_path,
+               "-ss", f"{start:.3f}", "-t", f"{duration:.3f}",
+               "-protocol_whitelist", "file,pipe", "-i", video_path,
                "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
                "-c:a", "aac", output_path]
     try:
@@ -103,6 +117,14 @@ def write_excerpt(ffmpeg, video_path, start, duration, output_path):
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0 and os.path.isfile(output_path)
+
+
+def transition_marker(duration, pattern):
+    """D17: the marker letter of one transition — C = coupe sèche (0 s),
+    B = balayage (wipe pattern), F = fondu (dissolve, short or long)."""
+    if duration <= 0:
+        return "C"
+    return "B" if pattern else "F"
 
 
 def terminate_process(process):
@@ -149,7 +171,8 @@ class PreviewWindow:
         return None if slot is None else (slot[0], slot[1])
 
     def __init__(self, root, catalog, cuts, beat_times, music_path, shots,
-                 reroll, regenerate, ffmpeg, thumb_dir, ffplay=None, initial=None):
+                 reroll, regenerate, ffmpeg, thumb_dir, ffplay=None, initial=None,
+                 transitions=None):
         self.root, self.catalog, self.cuts = root, catalog, cuts
         self.beat_times, self.reroll, self.regenerate = beat_times, reroll, regenerate
         self.ffmpeg, self.thumb_dir = ffmpeg, thumb_dir
@@ -163,7 +186,14 @@ class PreviewWindow:
         if len(state) != len(shots):
             raise ValueError("initial state must have one entry per shot")
         self.shots = [self._slot_shot(slot) for slot in state]
+        # D15 (MD-13): a fresh preview opens with every shot kept; only a resumed
+        # excluded slot opens excluded. The fill never fires on open (AC-UX-fill).
         self.kept = [slot is not None for slot in state]
+        # D17 (MD-14): one (duration in seconds, wipe pattern or None) per cut
+        # between two shots; None means no information, shown as hard cuts.
+        if transitions is None:
+            transitions = [(0.0, None)] * max(0, len(shots) - 1)
+        self.transitions = list(transitions)
         self.durations = [slot[2] if slot is not None and len(slot) > 2 else b - a
                           for slot, a, b in zip(state, cuts, cuts[1:])]  # single source of durations
         self.result = None
@@ -175,6 +205,8 @@ class PreviewWindow:
         self.players = {}                     # index -> Popen handle of a running player
         self.playing = None                   # index of the card being played, or None
         self._playback_after = None
+        self._confirming = False              # « Tout régénérer » confirm mode (D15)
+        self._confirm_after = None            # root.after handle of the 5 s label revert
         self._closed = False
         self.pool = ThreadPoolExecutor(max_workers=4)
         root.title(f"Aperçu des plans — {os.path.basename(music_path)} — "
@@ -192,6 +224,10 @@ class PreviewWindow:
         self.timeline = tk.Canvas(self.root, width=TIMELINE_WIDTH, height=TIMELINE_HEIGHT,
                                   background="white", highlightthickness=1)
         self.timeline.pack(side="top", fill="x", padx=6, pady=6)
+        # D17/AC-UI-5: the transition legend is widget text (the only AT channel in tkinter)
+        self.legend = tk.Label(self.root, text=TRANSITION_LEGEND, anchor="w", justify="left",
+                               wraplength=TIMELINE_WIDTH)
+        self.legend.pack(side="top", fill="x", padx=6)
 
     def build_list(self):
         frame = ttk.Frame(self.root)
@@ -230,9 +266,9 @@ class PreviewWindow:
         resize.pack(side="right", padx=4)
         # Tab order is authored explicitly (D5): widgets are created in the order they receive Tab:
         # Garder → Exclure → Remplacer → Lire → − → durée → +, then the action bar.
-        keep = ttk.Button(buttons, text="Garder", command=lambda i=index: self.keep(i))
+        keep = ttk.Button(buttons, text=KEEP, command=lambda i=index: self.keep(i))
         keep.pack(side="left", padx=2)
-        exclude = ttk.Button(buttons, text="Exclure", command=lambda i=index: self.exclude(i))
+        exclude = ttk.Button(buttons, text=EXCLUDE, command=lambda i=index: self.exclude(i))
         exclude.pack(side="left", padx=2)
         replace = ttk.Button(buttons, text="Remplacer", command=lambda i=index: self.replace(i))
         replace.pack(side="left", padx=2)
@@ -258,15 +294,18 @@ class PreviewWindow:
     def build_actions(self):
         bar = ttk.Frame(self.root, padding=6)
         bar.pack(side="bottom", fill="x")
-        regenerate = ttk.Button(bar, text="Tout régénérer", command=self.regenerate_all)
-        regenerate.pack(side="left")
+        self.regenerate_button = ttk.Button(bar, text=REGENERATE_ALL, command=self.regenerate_all)
+        self.regenerate_button.pack(side="left")
+        # F9/AC-UI-8: the fill state is announced by this widget's text
+        self.fill_status = ttk.Label(bar)
+        self.fill_status.pack(side="left", padx=12)
         cancel = ttk.Button(bar, text="Annuler", command=self.cancel)
         cancel.pack(side="right", padx=4)
         self.confirm_button = ttk.Button(bar, text="Confirmer", command=self.confirm)
         self.confirm_button.pack(side="right")
         self.summary = ttk.Label(bar)
         self.summary.pack(side="right", padx=12)
-        self.tab_order.extend([regenerate, self.confirm_button, cancel])
+        self.tab_order.extend([self.regenerate_button, self.confirm_button, cancel])
 
     # ---- thumbnails (never blocking the UI thread) ---------------------
     def load_thumbnails(self, indexes):
@@ -384,6 +423,10 @@ class PreviewWindow:
                 f"Entrée {format_time(start)}  Sortie {format_time(end)}\n"
                 f"Position {format_time(self.cuts[index])}  Durée {self.durations[index]:.1f} s"))
         card["status"].configure(text=KEPT if self.kept[index] else EXCLUDED)
+        # D16 (MD-12): the active button carries the text marker, plus the status
+        # word above — no state is ever conveyed by color alone (WCAG 1.4.1).
+        card["keep"].configure(text=KEEP_ACTIVE if self.kept[index] else KEEP)
+        card["exclude"].configure(text=EXCLUDE_ACTIVE if not self.kept[index] else EXCLUDE)
         self.update_resize_controls(index)
 
     def update_resize_controls(self, index):
@@ -427,10 +470,24 @@ class PreviewWindow:
                                     fill="#9ecbff" if kept else "white",
                                     stipple="" if kept else "gray50", outline="black")
             if duration * scale >= 14:
-                canvas.create_text((a + b) / 2 * scale, 40,
-                                   text=str(index + 1) if kept else f"{index + 1}✗")
+                # D16 (MD-12): {n}✓ on kept rectangles, {n}✗ on excluded ones
+                canvas.create_text((a + b) / 2 * scale, 40, text=f"{index + 1}{'✓' if kept else '✗'}")
         for cut in self.cuts:
             canvas.create_line(cut * scale, 14, cut * scale, 64, fill="red")
+        self.draw_transition_markers(scale)
+
+    def draw_transition_markers(self, scale):
+        """D17 (MD-14)/AC-UI-5: one C/F/B marker per transition, drawn in a labeled
+        slack band (± half the transition duration, clamped to the adjacent shots)
+        around its cut line. The shot positions themselves stay on the beat grid."""
+        canvas = self.timeline
+        for i, (duration, pattern) in enumerate(self.transitions[:max(0, len(self.shots) - 1)]):
+            cut = self.cuts[i + 1]  # transition i straddles the cut between shot i and i+1
+            slack = max(0.0, min(duration / 2.0, cut - self.cuts[i], self.durations[i + 1]))
+            canvas.create_rectangle((cut - slack) * scale, 14, (cut + slack) * scale, 64,
+                                    outline=SLACK_COLOR)
+            canvas.create_text(cut * scale, 8, text=transition_marker(duration, pattern),
+                               fill=SLACK_COLOR)
 
     # ---- per-shot duration (D2: cuts stay on the beat grid, the duration is overridden)
     def cut_duration(self, index):
@@ -489,7 +546,43 @@ class PreviewWindow:
         if index == self.playing:
             self.stop_playback()
         self.kept[index] = False
+        self.fill_excluded()  # F9: an explicit in-session Exclure triggers the auto-fill
         self.refresh_all()
+
+    def kept_coverage(self):
+        """Total duration of the kept shots (duration overrides included)."""
+        return sum(d for d, kept in zip(self.durations, self.kept) if kept)
+
+    def fill_excluded(self):
+        """F9/D15 auto-fill: draws only the excluded (None) slots, via the fill mode
+        of the regenerate callback. Kept shots and duration overrides stay untouched.
+
+        Best-effort with a deterministic stopping rule (the callback's own rule):
+        when the kept coverage reaches the song length the fill reports « Complété »,
+        otherwise after a pass that filled nothing it reports « Trou restant ».
+        Never fires when the song is already covered: no draw, no message (no
+        over-fill, no false « Trou restant »). Never called on preview open.
+        """
+        song = self.cuts[-1]
+        if self.kept_coverage() >= song - 1e-9:
+            return  # already covered: 0 draws, no fill message
+        current = [slot if kept else None for slot, kept in zip(self.shots, self.kept)]
+        filled = self.regenerate(current, mode="fill")
+        added = []
+        for index, slot in enumerate(filled):
+            if slot is not None and not self.kept[index]:
+                self.shots[index] = self._slot_shot(slot)
+                self.kept[index] = True
+                self.durations[index] = self.cut_duration(index)  # fresh draw: default slot duration
+                added.append(index)
+        if added:
+            self.load_thumbnails(added)  # newly filled shots are ordinary cards
+        covered = self.kept_coverage()
+        if covered >= song - 1e-9:
+            text = FILL_COMPLETED.format(added=len(added), song=song)
+        else:
+            text = FILL_HOLE.format(hole=song - covered)
+        self.fill_status.configure(text=text)
 
     def replace(self, index):
         self.stop_playback()
@@ -500,6 +593,29 @@ class PreviewWindow:
         self.refresh_all()
 
     def regenerate_all(self):
+        """« Tout régénérer » enters confirm mode (D15/AC-UI-6): the first click swaps
+        the label to « Confirmer la régénération ? »; a second click within 5 s executes
+        the regeneration, and a root.after callback reverts the label at the timeout —
+        no wipe happens on a single click."""
+        if self._confirming:
+            self._leave_confirm_mode()
+            self._regenerate_all_now()
+        else:
+            self._confirming = True
+            self.regenerate_button.configure(text=CONFIRM_REGENERATE)
+            self._confirm_after = self.root.after(CONFIRM_TIMEOUT_MS, self._leave_confirm_mode)
+
+    def _leave_confirm_mode(self):
+        if self._confirm_after is not None:
+            try:
+                self.root.after_cancel(self._confirm_after)
+            except tk.TclError:
+                pass  # the window is already gone
+            self._confirm_after = None
+        self._confirming = False
+        self.regenerate_button.configure(text=REGENERATE_ALL)
+
+    def _regenerate_all_now(self):
         self.stop_playback()
         self.shots = [self._slot_shot(slot) for slot in self.regenerate()]
         self.kept = [True] * len(self.shots)
@@ -530,12 +646,17 @@ class PreviewWindow:
                 self.root.after_cancel(self._playback_after)
             except tk.TclError:
                 pass  # the window is already gone
+        if self._confirm_after is not None:
+            try:
+                self.root.after_cancel(self._confirm_after)
+            except tk.TclError:
+                pass
         self.pool.shutdown(wait=False, cancel_futures=True)
         self.root.destroy()
 
 
 def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerate, ffmpeg,
-                 ffplay=None, initial=None):
+                 ffplay=None, initial=None, transitions=None):
     """Opens the preview window and blocks until Confirm or Cancel.
 
     Args:
@@ -545,7 +666,8 @@ def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerat
         music_path: music file, shown in the title.
         shots: list of (video index, start in seconds), one per shot.
         reroll: reroll(shots, index) -> new (video index, start) for that shot.
-        regenerate: regenerate() -> a fresh list of shots.
+        regenerate: regenerate(current=None, mode="all") -> a fresh list of shots;
+            mode="fill" (D15/F9) draws only the None slots of `current`.
         ffmpeg: ffmpeg executable used for the thumbnails and the fallback excerpt.
         ffplay: ffplay executable used for playback; resolved from the PATH when None.
         initial: optional resumed state (D12/F8), one entry per shot in the D4
@@ -553,6 +675,8 @@ def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerat
             (video index, start, duration) for a duration override. When given,
             the window opens pre-filled with that state instead of the fresh
             `shots`.
+        transitions: optional list of (duration in seconds, wipe pattern or None),
+            one per cut between two shots (D17); None shows hard cuts (C).
 
     Returns:
         A list aligned with the shots, with (video index, start, duration)
@@ -564,7 +688,7 @@ def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerat
         root = tk.Tk()
         window = PreviewWindow(root, catalog, cuts, beat_times, music_path, shots,
                                reroll, regenerate, ffmpeg=ffmpeg, thumb_dir=thumb_dir,
-                               ffplay=ffplay, initial=initial)
+                               ffplay=ffplay, initial=initial, transitions=transitions)
         try:
             root.mainloop()
         finally:
