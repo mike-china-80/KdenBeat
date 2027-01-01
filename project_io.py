@@ -200,6 +200,40 @@ def load_project(path):
                         videos=videos, entries=entries)
 
 
+def default_folder(state):
+    """D14 / SEC-6: derives the footage folder from a resumed project.
+
+    Pure standard-library function of the SEC-2-validated ProjectState.videos:
+    their common parent (os.path.commonpath), checked with realpath + isdir.
+    Empty videos raise ProjectLoadError (fail-closed); mixed roots or a ".."
+    in the common path fall back to dirname(state.path). When no candidate is
+    a directory, ProjectLoadError (E9) is raised. Nothing is written and no
+    XML-derived name is used, so the derivation adds no new attack surface.
+
+    Returns the absolute, symlink-resolved path of the derived folder.
+    Raises ProjectLoadError when no valid folder can be derived.
+    """
+    error = ProjectLoadError(f"'{state.path}' is not a readable Kdenlive project.")
+    videos = list(state.videos or [])
+    if not videos:
+        raise error
+    candidates = []
+    try:
+        common = os.path.commonpath(videos)
+    except ValueError:  # mixed roots (e.g. different Windows drives)
+        common = ""
+    if common and os.path.isabs(common) and ".." not in common.replace("\\", "/").split("/"):
+        if common in videos:  # a single video: commonpath is the file itself
+            common = os.path.dirname(common)
+        candidates.append(common)
+    candidates.append(os.path.dirname(os.path.abspath(state.path)))  # fallback
+    for candidate in candidates:
+        resolved = os.path.realpath(candidate)
+        if os.path.isdir(resolved):
+            return resolved
+    raise error
+
+
 def _normalize(path):
     return os.path.normpath(path).replace("\\", "/").casefold()
 

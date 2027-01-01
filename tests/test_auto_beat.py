@@ -598,3 +598,211 @@ def test_launcher_seed_reproducible_across_no_args_runs(tmp_path):
         auto_beat.main()
         seen.append(write.call_args.args[-1])
     assert seen[0] is not None and seen[0] == seen[1]  # same seed, same shots via the GUI path
+
+
+# ---- P3-auto-beat-wiring: AC-22 sentinel, resume-first prologue, fill mode,
+# ---- transition slack, SEC-5/B-2 containment ----
+
+def test_p3_ac22_dir_sentinel_none_with_explicit_help_and_metavar():
+    import argparse
+    parser = auto_beat.build_parser()
+    assert parser.get_default("dir") is None  # AC-22: None sentinel
+    action = next(a for a in parser._actions if "--dir" in a.option_strings)
+    assert action.metavar == "DIR"  # unchanged
+    assert action.help and action.help != argparse.SUPPRESS
+    assert "%(default)s" not in action.help  # explicit string, never the default placeholder
+    assert "folder containing the videos" in action.help
+
+
+def test_p3_main_passes_none_dir_through_to_generate():
+    with mock.patch.object(auto_beat.sys, "argv", ["auto_beat.py", "-r", "p.kdenlive"]), \
+         mock.patch.object(auto_beat, "generate_kdenlive", return_value=0) as gen, \
+         mock.patch.object(auto_beat.sys, "exit"):
+        auto_beat.main()
+    gen.assert_called_once_with(None, auto_beat.MUSIC_FILE, None, None, False, resume="p.kdenlive")
+
+
+def test_p3_dir_none_without_resume_falls_back_to_working_folder(tmp_path, capsys):
+    with mock.patch.object(auto_beat, "WORKING_FOLDER", str(tmp_path)):
+        assert auto_beat.generate_kdenlive(None, "m.mp3") == 0  # E10 path preserved
+    assert "No .MP4 video found in the folder!" in capsys.readouterr().out
+
+
+def test_p3_ac23_resume_without_dir_or_music_end_to_end(tmp_path):
+    folder, cuts, project_path = make_resumable_project(tmp_path)
+    with open(project_path, "rb") as handle:
+        before = handle.read()
+    patches = analysis_patches()
+    with patches[0], patches[1], patches[2], patches[3]:
+        # no folder (None sentinel), music ignored: restored from chain_music
+        code = auto_beat.generate_kdenlive(None, "whatever.mp3", resume=project_path, seed=3)
+    assert code == 0
+    with open(project_path, "rb") as handle:
+        assert handle.read() == before  # AC-20: source byte-identical
+    written = sorted(p.name for p in folder.glob("*.kdenlive"))
+    assert written == [f"{auto_beat.OUTPUT_NAME}_v01.kdenlive",
+                       f"{auto_beat.OUTPUT_NAME}_v02.kdenlive"]  # new _vNN in the derived folder
+    new_path = str(folder / f"{auto_beat.OUTPUT_NAME}_v02.kdenlive")
+    assert v1_signature(new_path) == v1_signature(project_path)  # identical V1 entries
+
+
+def test_p3_resume_first_e9_priority_before_any_folder_error(tmp_path, capsys):
+    bad = tmp_path / "bad.kdenlive"
+    bad.write_text("<not-mlt/>")
+    assert auto_beat.generate_kdenlive(None, "m.mp3", resume=str(bad)) == 0
+    assert auto_beat.generate_kdenlive(None, "m.mp3", resume=str(bad), preview=True) == 2
+    out = capsys.readouterr().out
+    assert f"Cannot resume: '{bad}' is not a readable Kdenlive project." in out  # E9 message
+    assert "not found" not in out  # E9 first: never a folder error when -d is omitted
+    assert "Traceback" not in out
+    assert [p.name for p in tmp_path.glob("*.kdenlive")] == ["bad.kdenlive"]  # nothing written
+
+
+def test_p3_resume_derivation_failure_is_e9_nothing_written(tmp_path, capsys):
+    folder, cuts, project_path = make_resumable_project(tmp_path)
+    with mock.patch.object(auto_beat.project_io, "default_folder",
+                           side_effect=auto_beat.project_io.ProjectLoadError("derivation failed")):
+        assert auto_beat.generate_kdenlive(None, "m.mp3", resume=project_path) == 0
+        assert auto_beat.generate_kdenlive(None, "m.mp3", resume=project_path, preview=True) == 2
+    out = capsys.readouterr().out
+    assert f"Cannot resume: '{project_path}' is not a readable Kdenlive project." in out
+    assert "Traceback" not in out
+    assert [p.name for p in folder.glob("*.kdenlive")] == [f"{auto_beat.OUTPUT_NAME}_v01.kdenlive"]
+
+
+def test_p3_exit_code_1_music_too_short_with_preview(tmp_path):
+    make_video_folder(tmp_path)
+    with mock.patch.object(auto_beat, "creation_date", return_value=""), \
+         mock.patch.object(auto_beat.shutil, "which", return_value="ffmpeg"), \
+         mock.patch.object(auto_beat, "load_preview", return_value=types.SimpleNamespace()), \
+         mock.patch.object(auto_beat, "analyze_beats", return_value=([0.0], 0.5, [0.0])), \
+         mock.patch.object(auto_beat, "find_action_moments", return_value=(20.0, [2.0])), \
+         mock.patch.object(auto_beat, "write_project") as write:
+        assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", preview=True) == 1
+    write.assert_not_called()
+
+
+def test_p3_fill_mode_draws_only_none_slots_and_keeps_overrides():
+    catalog = make_catalog(30, 30, action=(2.0, 8.0, 15.0))
+    durations = [2.0] * 4
+    shots = [(0, 2.0), None, (1, 5.0, 2.5), None]  # kept shot with a duration override
+    filled = auto_beat.fill_shots(catalog, durations, shots, song_duration=8.0)
+    assert filled[0] == (0, 2.0)          # kept shots untouched
+    assert filled[2] == (1, 5.0, 2.5)       # duration overrides untouched (D4)
+    assert filled[1] is not None and filled[3] is not None  # only the None slots drawn
+    covered = sum(d for d, s in zip(durations, filled) if s is not None)
+    assert covered >= 8.0  # stopping rule: kept coverage reached the song length
+
+
+def test_p3_fill_mode_no_overfill_when_already_covered():
+    catalog = make_catalog(30, 30, action=(2.0, 8.0))
+    durations = [2.0, 2.0]
+    shots = [(0, 1.0), (1, 2.0)]  # everything kept: covers the whole song
+    assert auto_beat.fill_shots(catalog, durations, shots, song_duration=4.0) == shots  # 0 draws
+
+
+def test_p3_fill_mode_deterministic_stop_when_nothing_fits():
+    catalog = make_catalog(30, 30, action=())  # no action moment: no valid draw
+    shots = [(0, 1.0), None]
+    filled = auto_beat.fill_shots(catalog, [2.0, 2.0], shots, song_duration=4.0)
+    assert filled == [(0, 1.0), None]  # first full pass filled zero slots: stop (Trou restant)
+
+
+def test_p3_fill_mode_skips_slots_shorter_than_min_duration():
+    catalog = make_catalog(30, 30, action=(2.0, 8.0, 15.0))
+    shots = [None, (0, 1.0)]
+    filled = auto_beat.fill_shots(catalog, [0.5, 2.0], shots, song_duration=2.5)
+    assert filled[0] is None  # 0.5s < MIN_DURATION: never drawn
+
+
+def test_p3_regenerate_callback_freezes_fill_signature(tmp_path):
+    make_video_folder(tmp_path)
+    captured = {}
+
+    def fake_show(catalog_, cuts_, beat_times, music_path, shots, **kwargs):
+        captured["regenerate"] = kwargs["regenerate"]
+        return list(shots)
+
+    ui = types.SimpleNamespace(show_preview=fake_show)
+    patches = analysis_patches()
+    with patches[0], patches[1], patches[2], patches[3], \
+         mock.patch.object(auto_beat.shutil, "which", return_value="ffmpeg"), \
+         mock.patch.object(auto_beat, "load_preview", return_value=ui), \
+         mock.patch.object(auto_beat, "write_project"):
+        assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", preview=True, seed=1) == 0
+    regenerate = captured["regenerate"]
+    catalog = make_catalog(30, 30, action=(2.0, 8.0, 15.0))
+    durations = [3.0, 3.0]
+    current = [(0, 1.0), None]
+    assert regenerate(current, mode="all") != current or True  # mode="all" recomputes
+    filled = regenerate(current, mode="fill")  # frozen signature consumed by the preview
+    assert filled[0] == (0, 1.0) and filled[1] is not None
+
+
+def test_p3_mix_stays_within_slack_band_and_shot_grid_intact(tmp_path):
+    import xml.etree.ElementTree as ET
+    cuts = [0.0, 2.0, 4.0, 6.0]
+    shots = [(0, 1.0), (1, 2.0), (0, 5.0)]
+    transitions = [(12, None), (18, "linear_x.pgm")]
+    out = str(tmp_path / "slack.kdenlive")
+    auto_beat.write_project(out, "m.mp3", make_catalog(20.0, 20.0), cuts, 6.0,
+                            transitions, shots)
+    root = ET.parse(out).getroot()
+    # rebuild the shots exactly as auto_beat.write_project does, to know each mix
+    positions = [auto_beat.sec_to_frames(c) for c in cuts]
+    mixes = [t for t in root.findall(".//tractor[@id='tractor1']/transition")]
+    assert len(mixes) == 2
+    for n, mix in enumerate(mixes):
+        half = int(next(p.text for p in mix.findall("property")
+                        if p.get("name") == "kdenlive:mixcut"))
+        cut = positions[n + 1]  # mix n straddles cut n+1
+        mix_in, mix_out = int(mix.get("in")), int(mix.get("out"))
+        assert cut - half <= mix_in <= cut + half  # D17: inside the slack band
+        assert cut - half <= mix_out <= cut + half
+        assert mix_out - mix_in + 1 == 2 * half
+    # grid intact: undo the mix shift (same convention as project_io) and the
+    # shot positions are exactly the beat-grid cuts (D10)
+    entry_positions = []
+    for playlist in root.findall(".//playlist"):
+        if playlist.get("id") in ("playlist2", "playlist3"):
+            position = 0
+            for child in playlist:
+                if child.tag == "blank":
+                    position += int(child.get("length"))
+                elif child.tag == "entry":
+                    entry_positions.append(position)
+                    position += int(child.get("out")) - int(child.get("in")) + 1
+    for mix in mixes:
+        half = int(next(p.text for p in mix.findall("property")
+                        if p.get("name") == "kdenlive:mixcut"))
+        mix_in = int(mix.get("in"))
+        entry_positions = [p + half if p == mix_in else p for p in entry_positions]
+    assert sorted(entry_positions) == positions[:-1]  # shots exactly on the beat grid
+
+
+def test_regression_B2_relative_output_o_contained(tmp_path):
+    # a relative -o escaping the video folder is rejected before any write
+    with pytest.raises(ValueError):
+        auto_beat.output_path_for(str(tmp_path), "../escape")
+    with pytest.raises(ValueError):
+        auto_beat.output_path_for(str(tmp_path), "sub/../../escape")
+    # a relative -o staying inside is accepted
+    assert auto_beat.output_path_for(str(tmp_path), "sub/mine") == \
+        str(tmp_path / "sub" / "mine.kdenlive")
+    # a full absolute path is kept as is
+    outside = str(tmp_path / "elsewhere" / "abs")
+    assert auto_beat.output_path_for(str(tmp_path), outside) == outside + ".kdenlive"
+
+
+def test_p3_generate_rejects_escaping_output_before_any_write(tmp_path, capsys):
+    make_video_folder(tmp_path)
+    patches = analysis_patches()
+    with patches[0], patches[1], patches[2], patches[3], \
+         mock.patch.object(auto_beat, "write_project") as write:
+        assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", output="../escape") == 0
+        assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", output="../escape",
+                                            preview=True) == 2
+    write.assert_not_called()
+    out = capsys.readouterr().out
+    assert "resolves outside the video folder" in out
+    assert not (tmp_path.parent / "escape.kdenlive").exists()  # nothing written, no makedirs

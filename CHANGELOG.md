@@ -2,6 +2,24 @@
 
 Toutes les évolutions notables de montage_beat sont notées ici.
 
+## [1.3.0]
+
+### Ajouté
+- **Reprise sans saisir ni dossier ni musique** (`-r` seul) : la musique est restaurée du projet (`chain_music`) et le dossier des rushs est dérivé du parent commun des vidéos du projet (repli sur le dossier du fichier `.kdenlive`, échec fail-closed E9) — SEC-6. L'option `-d` passe à un sentinelle `None` avec un texte d'aide explicite ; le census `--help` reste exactement sept options (AC-22).
+- Lanceur : « Lancer » devient lançable avec seulement un projet repris valide (C-R1/C-R4 conditionnels, les réengager en vidant la reprise) ; champs dossier et musique pré-remplis en lecture seule avec « repris du projet » dans les légendes ; trois nouveaux états L11–L13 (dossier dérivé absent, sans vidéo utilisable, aucune correspondance de catalogue) — quatorze états au total.
+- Aperçu : **tous les plans gardés par défaut**, l'exclusion est l'exception ; après une exclusion, un remplissage automatique des seuls slots exclus atteint la longueur de la chanson quand c'est possible (règle d'arrêt déterministe, jamais de remplissage à l'ouverture d'un aperçu repris) ; les plans nouvellement générés sont eux-mêmes excluables ; « Tout régénérer » demande une confirmation (second clic dans les 5 s).
+- Aperçu : l'état actif de **Garder**/**Exclure** est lisible sur le bouton même (`✓`/`✗`) et sur la timeline (`{n}✓`/`{n}✗`), jamais par la seule couleur.
+- Aperçu : marqueurs de transition **C** (coupe sèche), **F** (fondu court 0,2 s / long 0,6 s), **B** (balayage 0,3 s) dans une bande de slack étiquetée autour de chaque coupe, avec légende ; le placement de chaque transition peut glisser dans sa bande (± la moitié de sa durée) — le timing entre transitions n'est pas strict, les plans restent calés sur la grille de beats.
+- Spécification : [version 1.3.0](docs/spec-v1.3.0.md) (delta sur la 1.2.0 ; AC-22..AC-27, SEC-6, SEC-7, D14–D17).
+
+### Modifié
+- `python auto_beat.py --help` liste toujours exactement `-h`, `-d/--dir`, `-m/--music`, `-o/--output`, `--seed`, `-p/--preview` et `-r/--resume` ; seule la valeur par défaut affichée de `-d` change (dossier dérivé de la reprise avec `-r`, dossier de travail sinon).
+
+### Corrigé
+- Sécurité (B-1) : `-protocol_whitelist file,pipe` placé **immédiatement avant** chaque `-i` ffmpeg/ffplay, aux cinq sites (`read_keyframes`, `creation_date`, `extract_thumbnail`, `write_excerpt`, `playback_command`), avec test de régression positionnel à plante jumelle.
+- Sécurité (B-2, SEC-5) : un `-o` relatif qui se résout hors du dossier des vidéos choisi **ou dérivé** (par exemple avec `..`) est rejeté avant toute écriture ; un `-o` absolu reste accepté.
+- Hygiène (F-5) : `requirements.txt` ré-encodé en UTF-8 sans BOM, fins de ligne LF, contenu identique (27 dépendances épinglées).
+
 ## [1.2.0]
 
 ### Ajouté

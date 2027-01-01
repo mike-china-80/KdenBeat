@@ -32,6 +32,7 @@ LUMAS = os.path.join(os.path.dirname(shutil.which("kdenlive") or r"C:\Program Fi
                      "data", "kdenlive", "lumas", "HD")
 WIPES = ["linear_x.pgm", "radial.pgm", "clock.pgm", "bi-linear_x.pgm", "linear_y.pgm"]
 PARALLEL_ANALYSES = 10             # Number of videos analyzed at the same time
+MIN_DURATION = 0.8                 # Seconds: a shot shorter than this is never drawn (same floor as the cut grid)
 
 def resolve_binary(name, fallback):
     """Absolute path of an external binary; a cwd-relative hit is rejected (itso F-2)."""
@@ -158,8 +159,13 @@ def chronological_key(path):
     date = creation_date(path)
     return (not date, date, gopro_sort_key(path))
 
-def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, previous_end):
-    """Picks the (video index, start in seconds) of one shot inside its slice."""
+def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, previous_end,
+              allow_fallback=True):
+    """Picks the (video index, start in seconds) of one shot inside its slice.
+
+    With allow_fallback=False, returns None when no action moment fits: the
+    fill mode (D15) leaves the slot excluded instead of forcing a shot.
+    """
     slice_length = total / slice_count
     a, b = slice_index * slice_length, (slice_index + 1) * slice_length
     candidates = [
@@ -171,6 +177,8 @@ def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, p
     ]
     if candidates:
         return random.choice(candidates)
+    if not allow_fallback:
+        return None
     # No usable action moment: start of the slice
     position = max(a, previous_end)
     idx = max(k for k, d in enumerate(starts) if d <= min(position, total))
@@ -210,6 +218,40 @@ def reroll_shot(catalog, shot_durations, shots, index):
     return pick_shot(catalog, starts, total, index, len(shot_durations),
                      shot_durations[index], previous_end)
 
+def fill_shots(catalog, shot_durations, shots, song_duration):
+    """D15 / F9 fill mode: draws only the excluded (None) slots.
+
+    Kept shots and duration overrides are left untouched (D4 unchanged).
+    Passes repeat, one draw per remaining None slot in slot order; each draw
+    respects the slot length (slot_max), the source length (source_max) and
+    MIN_DURATION. Deterministic stopping rule: stop when the kept coverage
+    reaches the song length, otherwise after the first full pass that fills
+    no slot. Best-effort: filling is never guaranteed.
+    """
+    starts, total = catalog_layout(catalog)
+    shots = list(shots)
+    while True:
+        covered = sum(duration for duration, shot in zip(shot_durations, shots)
+                      if shot is not None)
+        if covered >= song_duration - 1e-9:
+            return shots  # Complété: the kept selection covers the whole song
+        filled = 0
+        for index, shot in enumerate(shots):
+            if shot is not None or shot_durations[index] < MIN_DURATION:
+                continue
+            previous_end = 0.0
+            for j in range(index - 1, -1, -1):
+                if shots[j] is not None:
+                    previous_end = starts[shots[j][0]] + shots[j][1] + shot_durations[j]
+                    break
+            draw = pick_shot(catalog, starts, total, index, len(shot_durations),
+                             shot_durations[index], previous_end, allow_fallback=False)
+            if draw is not None:
+                shots[index] = draw
+                filled += 1
+        if filled == 0:
+            return shots  # Trou restant: no draw filled any slot in a full pass
+
 def add_properties(element, values):
     for name, value in values.items():
         ET.SubElement(element, "property", name=name).text = str(value)
@@ -221,16 +263,41 @@ def next_output_path(folder, name=OUTPUT_NAME):
     return os.path.join(folder, f"{name}_v{max(versions, default=0) + 1:02d}.kdenlive")
 
 def output_path_for(folder, output):
-    """Path of the new project: the requested one, or a numbered one."""
+    """Path of the new project: the requested one, or a numbered one.
+
+    SEC-5 (amended, fix B-2): a relative `output` must resolve inside the
+    chosen or derived video folder; a relative path escaping it (e.g. with
+    "..") raises ValueError before any write, before any makedirs. A full
+    absolute path is kept as is.
+    """
     if not output:
         return next_output_path(folder)
     path = os.path.abspath(os.path.join(folder, output))  # A full path is kept as is
+    if not os.path.isabs(output):
+        base = os.path.realpath(folder)
+        try:
+            contained = os.path.commonpath([base, os.path.realpath(path)]) == base
+        except ValueError:  # mixed roots: not contained
+            contained = False
+        if not contained:
+            raise ValueError(f"Output '{output}' resolves outside the video folder '{folder}'.")
     if not path.lower().endswith(".kdenlive"):
         path += ".kdenlive"
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.exists(path):  # Never overwrite: add a version number
         return next_output_path(os.path.dirname(path), os.path.splitext(os.path.basename(path))[0])
     return path
+
+def transition_slack(duration, outgoing, incoming):
+    """D17: the slack band of one transition — ± half its duration, clamped to
+    the adjacent shots (frames available on both sides, and shot lengths).
+
+    The shot positions stay on the beat grid (D10); only the transition may
+    sit anywhere inside this band around the cut.
+    """
+    return min(duration // 2, incoming["start"], outgoing["frames"] - 1 - outgoing["end"],
+               (outgoing["end"] - outgoing["start"]) // 3,
+               (incoming["end"] - incoming["start"]) // 3)
 
 def write_project(output_path, music_path, catalog, cuts, audio_duration, transitions, shots=None):
     """Writes a project in Kdenlive format (document 1.1): 1 video track, 1 music track.
@@ -329,10 +396,9 @@ def write_project(output_path, music_path, catalog, cuts, audio_duration, transi
         outgoing, incoming = shots[i], shots[i + 1]
         if outgoing is None or incoming is None:
             continue
-        # Limited by the frames available on both sides and by the shot lengths
-        half = min(duration // 2, incoming["start"], outgoing["frames"] - 1 - outgoing["end"],
-                   (outgoing["end"] - outgoing["start"]) // 3,
-                   (incoming["end"] - incoming["start"]) // 3)
+        # D17: the mix is placed inside the slack band around the cut
+        # (cut - half .. cut + half); the shot positions stay on the beat grid.
+        half = transition_slack(duration, outgoing, incoming)
         if half < 2:
             continue
         cut = incoming["position"]
@@ -449,8 +515,28 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resu
     With resume, an existing .kdenlive project is loaded read-only (D12/F8):
     its shots and music are restored, cuts and transitions are recomputed,
     and a new versioned project is written — the source is never modified.
+    folder=None with resume triggers the resume-first prologue (MD-11): the
+    project is loaded and the folder derived (D14/SEC-6) before any folder
+    check; folder=None without resume falls back to WORKING_FOLDER.
     """
     soft_error = 2 if preview else 0
+    project_state = None
+    if folder is None:
+        if resume is not None:
+            # Resume-first prologue (MD-11, spec §2.1): load_project runs
+            # BEFORE any folder check — E9 has priority over folder errors.
+            try:
+                project_state = project_io.load_project(resume)
+            except project_io.ProjectLoadError:
+                print(f"Cannot resume: '{resume}' is not a readable Kdenlive project.")
+                return soft_error
+            try:
+                folder = project_io.default_folder(project_state)  # D14 / SEC-6
+            except project_io.ProjectLoadError:
+                print(f"Cannot resume: '{resume}' is not a readable Kdenlive project.")
+                return soft_error
+        else:
+            folder = WORKING_FOLDER  # -d omitted without -r: v1.1.0 default (E10 path)
     folder = os.path.abspath(folder)
     if not os.path.isdir(folder):
         print(f"Folder '{folder}' not found!")
@@ -462,15 +548,15 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resu
     if not videos:
         print("No .MP4 video found in the folder!")
         return soft_error
-    project_state = None
     if resume is not None:
-        # D12 (MD-1, MD-7): read-only resume; an unreadable project is a soft
-        # input error (E9), never a traceback, and nothing is written.
-        try:
-            project_state = project_io.load_project(resume)
-        except project_io.ProjectLoadError:
-            print(f"Cannot resume: '{resume}' is not a readable Kdenlive project.")
-            return soft_error
+        if project_state is None:
+            # D12 (MD-1, MD-7): read-only resume; an unreadable project is a soft
+            # input error (E9), never a traceback, and nothing is written.
+            try:
+                project_state = project_io.load_project(resume)
+            except project_io.ProjectLoadError:
+                print(f"Cannot resume: '{resume}' is not a readable Kdenlive project.")
+                return soft_error
         music_path = project_state.music_path  # MD-4: the music is restored from chain_music
     else:
         music_path = os.path.join(folder, music)  # A full path is kept as is
@@ -537,23 +623,41 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resu
     shots = resumed_shots
     if preview:
         durations = [(sec_to_frames(b) - sec_to_frames(a)) / FPS for a, b in zip(cuts, cuts[1:])]
+
+        def regenerate(current=None, mode="all"):
+            """D15: mode="all" recomputes every shot; mode="fill" (F9) draws
+            only the excluded (None) slots of `current`, kept shots untouched."""
+            if mode == "fill":
+                base = current if current is not None else compute_shots(catalog, durations)
+                return fill_shots(catalog, durations, base, audio_duration)
+            return compute_shots(catalog, durations)
+
         shots = preview_ui.show_preview(
             catalog, cuts, beat_times, music_path, compute_shots(catalog, durations),
             reroll=lambda current, i: reroll_shot(catalog, durations, current, i),
-            regenerate=lambda: compute_shots(catalog, durations),
+            regenerate=regenerate,
             ffmpeg=FFMPEG, ffplay=FFPLAY,
             initial=resumed_shots)  # D12/F8: a resumed project opens pre-filled
         if shots is None:  # Cancelled: nothing is written
             return 0
-    output_path = output_path_for(folder, output)
+    try:
+        output_path = output_path_for(folder, output)  # SEC-5: rejected before any write
+    except ValueError as exc:
+        print(str(exc))
+        return soft_error
     write_project(output_path, music_path, catalog, cuts, audio_duration, transitions, shots)
     print(f"\nDone! Open '{output_path}' in Kdenlive.")
     return 0
 
 def build_parser():
     parser = argparse.ArgumentParser(description="GoPro montage cut on the beat, for Kdenlive.")
-    parser.add_argument("-d", "--dir", default=WORKING_FOLDER,
-                        help="folder containing the videos (default: %(default)s)")
+    # AC-22 (MD-11): -d defaults to a None sentinel — the folder is derived
+    # from the resumed project (SEC-6), or WORKING_FOLDER without -r. The help
+    # text is an explicit string: never %(default)s, never SUPPRESS, so the
+    # seven-option census (AC-13/AC-18) is unchanged.
+    parser.add_argument("-d", "--dir", default=None, metavar="DIR",
+                        help="folder containing the videos (default: derived from the "
+                             "resumed project with -r, else the built-in working folder)")
     parser.add_argument("-m", "--music", default=MUSIC_FILE,
                         help="MP3 name in that folder, or full path (default: %(default)s)")
     parser.add_argument("-o", "--output",
