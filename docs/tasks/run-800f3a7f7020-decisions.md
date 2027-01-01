@@ -20,7 +20,7 @@
 - Question: En reprise de projet, restaurer la direction du projet ou remettre à Après ?
   Answer: Toujours Après en reprise ; le contrat D4 (video, start, duration) est inchangé, aucune direction persistée (format projet inchangé).
 - Question: Version : v1.3.1 (correctif) ou v1.4.0 (fonctionnalité) ?
-  Answer: v1.4.0 (bump mineur semver : nouvelle capacité visible). Provisoire tant que l'opérateur n'a pas répondu.
+  Answer: v1.4.0 (bump mineur semver : nouvelle capacité visible). Confirmé par la tâche P5-docs-version : `VERSION` = v1.4.0, entrée [1.4.0] du CHANGELOG, note de release docs/releases/v1.4.0.md.
 
 ## Questions to the Project Lead: plan-review
 
@@ -31,4 +31,4 @@
 - Question: « Plus long » before the start stays capped by available headroom (start ≥ 0, never crossing a kept slot)?
   Answer: Rule 10 (Q1): cap min(slot_max, source_max) kept; longer via BEFORE headroom only; reservation reopens if the operator wants crossing kept slots.
 - Question: Confirm version v1.4.0?
-  Answer: Rule 10 (Q10): v1.4.0 (semver minor for a visible feature), provisional until the operator confirms.
+  Answer: Rule 10 (Q10): v1.4.0 (semver minor for a visible feature). Confirmé et livré par P5-docs-version (v1.4.0), la réservation Q10 est close.

@@ -2,6 +2,18 @@
 
 Toutes les évolutions notables de montage_beat sont notées ici.
 
+## [1.4.0]
+
+### Ajouté
+- Aperçu : sélecteur de direction **Avant** / **Après** par carte, placé après le bouton `+` (D18, MD-19) : allonger un plan peut désormais se faire **avant le début** de l'extrait (fin fixe, début reculé, durée augmentée d'autant) ou **après la fin** (comportement par défaut, inchangé). L'option active porte un marqueur texte (`✓ Avant` / `✓ Après`), jamais la seule couleur (D16/WCAG 1.4.1) ; un marqueur `(début)` s'affiche quand le début atteint 0 s (le pas partiel restant est absorbé dans la durée, aucun clic ignoré) ; l'ordre de tabulation passe à **9 stops** par carte (`Garder → Exclure → Remplacer → Lire → − → durée → + → Avant → Après`) ; le sélecteur est désactivé sur un plan exclu (état visible par le texte) ; la vignette est rechargée après une extension Avant. **−** rogne toujours la fin, quelle que soit la direction ; la direction revient à **Après** (début tiré restauré) sur « Garder » après « Exclure », « Remplacer », « Tout régénérer » et à l'ouverture d'une reprise (D19, MD-20). Le contrat de confirmation reste le triplet `(index, début, durée)` inchangé — aucune direction n'est persistée dans le `.kdenlive`.
+- Tirage de capture beaucoup plus aléatoire (D20, MD-21) : quand aucun moment d'action ne convient dans une tranche, le début du plan est tiré par `random.uniform` dans la fenêtre faisable de la tranche, ramené sur la vidéo couvrant la tranche et borné aux limites de la source. Tous les tirages passent par le module `random` seul, donc reproductibles avec `--seed` ; le chemin `allow_fallback=False` du mode `fill` (D15) est inchangé.
+- Reprise : les triplets étendus en Avant survivent à la reprise en lecture seule (recalcul des coupes et transitions, aucune réécriture du projet source, aucun chevauchement d'un plan gardé) — AC-31/AC-33.
+- Spécification : [version 1.4.0](docs/spec-v1.4.0.md) (delta sur la 1.3.0 ; D18–D20, F10, AC-28..AC-33, AC-UI-9..AC-UI-14, MD-19..MD-22).
+- Documentation : notes de tâches [P2-preview-direction](docs/tasks/P2-preview-direction.md), [P3-random-capture](docs/tasks/P3-random-capture.md), [P4-resume-roundtrip](docs/tasks/P4-resume-roundtrip.md), registre des décisions [run-800f3a7f7020](docs/tasks/run-800f3a7f7020-decisions.md) et note de release [v1.4.0](docs/releases/v1.4.0.md).
+
+### Modifié
+- `VERSION` passe à **v1.4.0** ; le README, section « Aperçu des plans (`--preview`) », documente le sélecteur Avant/Après et la version actuelle pointe vers la spécification 1.4.0.
+
 ## [1.3.0]
 
 ### Ajouté
