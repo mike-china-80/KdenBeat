@@ -397,7 +397,7 @@ def test_card_dict_census_and_authored_tab_order(tmp_path):
     for card in window.cards:
         assert set(card) == {"frame", "thumbnail", "info", "status", "play", "keep",
                              "exclude", "replace", "minus", "duration", "plus",
-                             "before", "after"}
+                             "before", "after", "left", "right"}
     # D5/D18 authored tab order, 9 stops per card:
     # Garder → Exclure → Remplacer → Lire → − → durée → + → Avant → Après
     assert window.tab_order[:9] == [window.cards[0]["keep"], window.cards[0]["exclude"],

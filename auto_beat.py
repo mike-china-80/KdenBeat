@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import os
 import glob
 import random
@@ -496,6 +497,35 @@ def write_project(output_path, music_path, catalog, cuts, audio_duration, transi
             pass
         raise
 
+def combine_music(paths, folder):
+    """Returns one audio file playing the songs one after the other.
+
+    A single song is returned as is. Several songs are joined into
+    mix_<id>.flac in the video folder (reused when it already exists), so that
+    the beat detection, the project and the resume all see one music file.
+    Returns None when ffmpeg fails.
+    """
+    if len(paths) == 1:
+        return paths[0]
+    identity = "|".join(f"{os.path.abspath(p)}:{os.path.getsize(p)}" for p in paths)
+    mix = os.path.join(folder, f"mix_{hashlib.sha1(identity.encode()).hexdigest()[:10]}.flac")
+    if os.path.exists(mix):
+        return mix
+    command = [FFMPEG, "-hide_banner", "-v", "error", "-n"]
+    for path in paths:
+        command += ["-protocol_whitelist", "file,pipe", "-i", path]
+    inputs = "".join(f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo[a{i}];"
+                     for i in range(len(paths)))
+    labels = "".join(f"[a{i}]" for i in range(len(paths)))
+    command += ["-filter_complex", f"{inputs}{labels}concat=n={len(paths)}:v=0:a=1[out]",
+                "-map", "[out]", mix]
+    print(f"Joining {len(paths)} songs...")
+    if subprocess.run(command, capture_output=True).returncode != 0:
+        if os.path.exists(mix):
+            os.remove(mix)  # never keep a partial file
+        return None
+    return mix
+
 def load_preview():
     """Imports the preview window lazily, so that tkinter is only needed with --preview.
 
@@ -569,9 +599,15 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resu
                 return soft_error
         music_path = project_state.music_path  # MD-4: the music is restored from chain_music
     else:
-        music_path = os.path.join(folder, music)  # A full path is kept as is
-        if not os.path.exists(music_path):
-            print(f"Music file '{music_path}' not found!")
+        names = [music] if isinstance(music, str) else list(music)
+        songs = [os.path.join(folder, name) for name in names]  # A full path is kept as is
+        for song in songs:
+            if not os.path.exists(song):
+                print(f"Music file '{song}' not found!")
+                return soft_error
+        music_path = combine_music(songs, folder)
+        if music_path is None:
+            print("ffmpeg could not join the songs.")
             return soft_error
     preview_ui = None
     if preview:
@@ -642,12 +678,27 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resu
                 return fill_shots(catalog, durations, base, audio_duration)
             return compute_shots(catalog, durations)
 
-        shots = preview_ui.show_preview(
-            catalog, cuts, beat_times, music_path, compute_shots(catalog, durations),
-            reroll=lambda current, i: reroll_shot(catalog, durations, current, i),
-            regenerate=regenerate,
-            ffmpeg=FFMPEG, ffplay=FFPLAY,
-            initial=resumed_shots)  # D12/F8: a resumed project opens pre-filled
+        while True:
+            shots = preview_ui.show_preview(
+                catalog, cuts, beat_times, music_path, compute_shots(catalog, durations),
+                reroll=lambda current, i: reroll_shot(catalog, durations, current, i),
+                regenerate=regenerate,
+                ffmpeg=FFMPEG, ffplay=FFPLAY,
+                initial=resumed_shots,  # D12/F8: a resumed project opens pre-filled
+                transitions=[(frames / FPS, wipe) for frames, wipe in transitions],
+                add_music=True)
+            if not isinstance(shots, str):
+                break
+            joined = combine_music([music_path, shots], folder)
+            if joined is None:
+                print("ffmpeg could not join the songs.")
+                return soft_error
+            music_path, resumed_shots = joined, None
+            cuts, audio_duration, beat_times = analyze_beats(
+                music_path, BEATS_PER_SHOT, with_beat_times=True)
+            transitions = choose_transitions(music_path, cuts) if TRANSITIONS else []
+            durations = [(sec_to_frames(b) - sec_to_frames(a)) / FPS
+                         for a, b in zip(cuts, cuts[1:])]
         if shots is None:  # Cancelled: nothing is written
             return 0
     try:
@@ -659,6 +710,15 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resu
     print(f"\nDone! Open '{output_path}' in Kdenlive.")
     return 0
 
+class Songs(argparse.Action):
+    """-m once stores the name; repeated, it stores the list of songs in order."""
+
+    def __call__(self, parser, namespace, value, option_string=None):
+        current = getattr(namespace, self.dest)
+        if current is not self.default:
+            value = (current if isinstance(current, list) else [current]) + [value]
+        setattr(namespace, self.dest, value)
+
 def build_parser():
     parser = argparse.ArgumentParser(description="GoPro montage cut on the beat, for Kdenlive.")
     # AC-22 (MD-11): -d defaults to a None sentinel — the folder is derived
@@ -668,8 +728,9 @@ def build_parser():
     parser.add_argument("-d", "--dir", default=None, metavar="DIR",
                         help="folder containing the videos (default: derived from the "
                              "resumed project with -r, else the built-in working folder)")
-    parser.add_argument("-m", "--music", default=MUSIC_FILE,
-                        help="MP3 name in that folder, or full path (default: %(default)s)")
+    parser.add_argument("-m", "--music", default=MUSIC_FILE, action=Songs,
+                        help="MP3 name in that folder, or full path; repeat -m to play several "
+                             f"songs in order (default: {MUSIC_FILE})")
     parser.add_argument("-o", "--output",
                         help="project name or full path (default: numbered in the video folder)")
     parser.add_argument("--seed", type=int,

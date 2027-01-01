@@ -857,7 +857,10 @@ def test_regression_B2_relative_output_o_contained(tmp_path):
 def test_p3_generate_rejects_escaping_output_before_any_write(tmp_path, capsys):
     make_video_folder(tmp_path)
     patches = analysis_patches()
+    # No real window: without this stub the preview run opens tkinter and waits for a click
+    ui = types.SimpleNamespace(show_preview=lambda catalog, cuts, bt, mp, shots, **k: list(shots))
     with patches[0], patches[1], patches[2], patches[3], \
+         mock.patch.object(auto_beat, "load_preview", return_value=ui), \
          mock.patch.object(auto_beat, "write_project") as write:
         assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", output="../escape") == 0
         assert auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", output="../escape",
