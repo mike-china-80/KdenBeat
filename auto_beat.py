@@ -394,7 +394,9 @@ def write_project(output_path, music_path, catalog, cuts, audio_duration, transi
             allowed += durations[following]
             following += 1
         length_sec = slot_duration if override is None else min(override, allowed)
-        length = min(sec_to_frames(length_sec), frames)  # clamp the length, not only start
+        # End frame minus start frame: rounding the duration alone leaves 1-frame gaps
+        length = sec_to_frames(cuts[slot] + length_sec) - positions[slot]
+        length = min(length, frames)  # clamp the length, not only start
         start = max(0, min(sec_to_frames(start_sec), frames - length))
         placed.append({"chain": chain, "number": number, "frames": frames,
                        "start": start, "end": start + length - 1,
