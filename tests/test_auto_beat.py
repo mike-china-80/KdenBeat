@@ -1,6 +1,7 @@
 """Unit tests of the pure logic of auto_beat.py (no media, no display needed)."""
 import importlib
 import os
+import random
 import subprocess
 import sys
 import types
@@ -76,6 +77,55 @@ def test_pick_shot_fallback_without_action():
     idx, t = auto_beat.pick_shot(catalog, starts, total, 1, 2, 3.0, 0.0)
     assert idx == 1
     assert 0 <= t <= 20 - 3.0 - 0.5
+
+
+# ---- P3-random-capture: D20 / MD-21, AC-32 / AC-33 ----
+
+def test_p3_ac32_fallback_is_uniform_draw_in_bounds_on_covering_video():
+    catalog = make_catalog(20, 20, action=())  # no action moment anywhere: always fallback
+    starts, total = auto_beat.catalog_layout(catalog)
+    drawn = set()
+    for seed in range(200):
+        random.seed(seed)
+        idx, t = auto_beat.pick_shot(catalog, starts, total, 1, 2, 3.0, 0.0)
+        assert idx == 1                       # ramené sur la vidéo couvrant la tranche
+        assert 0 <= t                         # borné à la source : début >= 0
+        assert t + 3.0 <= catalog[idx]["duration"] + 1e-9  # début + durée <= durée source
+        drawn.add(round(t, 6))
+    assert len(drawn) > 1                      # tirage réellement aléatoire, pas un point fixe
+
+
+def test_p3_ac32_compute_shots_fallbacks_stay_in_bounds_across_seeds():
+    catalog = make_catalog(12, 9, 15, action=())
+    durations = [2.0] * 6
+    for seed in range(50):
+        random.seed(seed)
+        shots = auto_beat.compute_shots(catalog, durations)
+        for (idx, t), d in zip(shots, durations):
+            assert 0 <= idx < len(catalog)
+            assert 0 <= t
+            assert t + d <= catalog[idx]["duration"] + 1e-9
+
+
+def test_p3_ac33_same_seed_reproduces_fallback_draws():
+    catalog = make_catalog(20, 20, action=())
+    starts, total = auto_beat.catalog_layout(catalog)
+
+    def draws(seed):
+        random.seed(seed)
+        return [auto_beat.pick_shot(catalog, starts, total, 1, 2, 3.0, 0.0)
+                for _ in range(10)]
+
+    assert draws(42) == draws(42)   # même graine -> mêmes débuts de repli
+    assert draws(43) != draws(42)  # graine différente -> tirage différent
+
+
+def test_p3_ac33_fill_mode_fallback_path_unchanged_returns_none():
+    catalog = make_catalog(20, 20, action=())
+    starts, total = auto_beat.catalog_layout(catalog)
+    random.seed(1)
+    assert auto_beat.pick_shot(catalog, starts, total, 1, 2, 3.0, 0.0,
+                               allow_fallback=False) is None
 
 
 def test_reroll_stays_in_slice():
@@ -376,6 +426,16 @@ def test_write_project_legacy_2tuple_matches_override_at_slot_duration(tmp_path)
     attrs = lambda root: [(e.get("producer"), e.get("in"), e.get("out"))
                          for e in video_entries(root)]
     assert attrs(legacy) == attrs(explicit)  # 2-tuples behave exactly as v1.1.0
+
+
+def test_p3_ac33_write_project_before_extended_triplet_clamps_in_at_zero(tmp_path):
+    # D19/D20: a BEFORE-extended triplet may carry a negative start; write_project
+    # keeps its max(0, ...) as second line of defense (ITSO R-1): in >= 0, no overlap.
+    root = parse_project(tmp_path, [(0, -1.0, 3.0), (0, 4.0, 2.0)])
+    first, second = video_entries(root)
+    assert int(first.get("in")) == 0
+    assert int(first.get("out")) == auto_beat.sec_to_frames(2.0) - 1  # own slot only
+    assert int(second.get("in")) >= 0
 
 
 # ---- P5-auto-beat-wiring: D11 dispatch, MD-6 -r/--resume, E10, SEC-3 ----

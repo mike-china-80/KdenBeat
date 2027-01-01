@@ -396,12 +396,15 @@ def test_card_dict_census_and_authored_tab_order(tmp_path):
     window, _, _ = make_window(tmp_path)
     for card in window.cards:
         assert set(card) == {"frame", "thumbnail", "info", "status", "play", "keep",
-                             "exclude", "replace", "minus", "duration", "plus"}
-    # D5 authored tab order: Garder → Exclure → Remplacer → Lire → − → durée → +
-    assert window.tab_order[:7] == [window.cards[0]["keep"], window.cards[0]["exclude"],
-                                   window.cards[0]["replace"], window.cards[0]["play"],
-                                   window.cards[0]["minus"], window.cards[0]["duration"],
-                                   window.cards[0]["plus"]]
+                             "exclude", "replace", "minus", "duration", "plus",
+                             "before", "after"}
+    # D5/D18 authored tab order, 9 stops per card:
+    # Garder → Exclure → Remplacer → Lire → − → durée → + → Avant → Après
+    assert window.tab_order[:9] == [window.cards[0]["keep"], window.cards[0]["exclude"],
+                                     window.cards[0]["replace"], window.cards[0]["play"],
+                                     window.cards[0]["minus"], window.cards[0]["duration"],
+                                     window.cards[0]["plus"], window.cards[0]["before"],
+                                     window.cards[0]["after"]]
     # durations are single-sourced: the timeline reads the same list as the info line
     assert window.durations == [2.0, 3.0]
 
@@ -817,3 +820,153 @@ def test_close_cancels_pending_confirm_timer_and_pool_with_cancel_futures(tmp_pa
     root.after_cancel.assert_any_call(window._confirm_after)
     pool.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
     root.destroy.assert_called_once()
+
+
+# ---- P2-preview-direction: Avant/Après selector (D18/D19, F10, AC-28..31, AC-UI-9..14) ----
+
+def test_direction_selector_default_apres_with_text_markers(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    assert window.directions == [preview_ui.DIRECTION_AFTER, preview_ui.DIRECTION_AFTER]
+    for card in window.cards:
+        assert card["after"].configure.call_args.kwargs["text"] == preview_ui.AFTER_ACTIVE
+        assert card["before"].configure.call_args.kwargs["text"] == preview_ui.BEFORE
+    # the selector sits after « + » in the authored tab order (9 stops, AC-UI-11)
+    assert window.tab_order[7] is window.cards[0]["before"]
+    assert window.tab_order[8] is window.cards[0]["after"]
+
+
+def test_set_direction_avant_marks_active_option_by_text(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.set_direction(0, preview_ui.DIRECTION_BEFORE)
+    assert window.directions[0] == preview_ui.DIRECTION_BEFORE
+    assert window.cards[0]["before"].configure.call_args.kwargs["text"] == preview_ui.BEFORE_ACTIVE
+    assert window.cards[0]["after"].configure.call_args.kwargs["text"] == preview_ui.AFTER
+    window.set_direction(0, preview_ui.DIRECTION_AFTER)
+    assert window.cards[0]["after"].configure.call_args.kwargs["text"] == preview_ui.AFTER_ACTIVE
+
+
+def test_direction_selector_disabled_with_text_on_excluded_shot(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.exclude(0)  # the default fill stub fills nothing: the slot stays excluded
+    for button in (window.cards[0]["before"], window.cards[0]["after"]):
+        assert mock.call(["disabled"]) in button.state.call_args_list  # AC-UI-12
+    text = window.cards[0]["duration"].configure.call_args.kwargs["text"]
+    assert "(exclu)" in text  # the excluded state is conveyed by text, not color alone
+    window.set_direction(0, preview_ui.DIRECTION_BEFORE)  # no-op on an excluded shot
+    assert window.directions[0] == preview_ui.DIRECTION_AFTER
+
+
+def test_lengthen_apres_keeps_start_and_grows_duration(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=[(0, 2.0), (1, 2.0)])
+    window.exclude(1)  # shot 0 may then fill both slots: slot_max = 5.0 s
+    window.lengthen(0)
+    assert window.shots[0] == (0, 2.0)  # début fixe
+    assert window.durations[0] == 2.5   # durée +0,5 s
+
+
+def test_lengthen_avant_keeps_end_and_moves_start_back(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=[(0, 2.0), (1, 2.0)])
+    window.exclude(1)
+    window.set_direction(0, preview_ui.DIRECTION_BEFORE)
+    window.lengthen(0)
+    assert window.shots[0] == (0, 1.5)   # début −0,5 s
+    assert window.durations[0] == 2.5   # durée +0,5 s, fin fixe à 4.0 s
+    assert abs(window.shots[0][1] + window.durations[0] - 4.0) < 1e-9
+
+
+def test_lengthen_avant_clamps_at_zero_absorbing_partial_step_and_marks_debut(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=[(0, 0.3), (1, 2.0)])
+    window.exclude(1)
+    window.set_direction(0, preview_ui.DIRECTION_BEFORE)
+    window.lengthen(0)
+    assert window.shots[0] == (0, 0.0)               # clamp à début == 0
+    assert abs(window.durations[0] - 2.3) < 1e-9     # pas partiel absorbé dans la durée
+    text = window.cards[0]["duration"].configure.call_args.kwargs["text"]
+    assert preview_ui.START_MARKER in text  # AC-UI-10: marqueur (début)
+    assert mock.call(["disabled"]) in window.cards[0]["plus"].state.call_args_list  # cap atteint
+    window.lengthen(0)
+    assert window.shots[0] == (0, 0.0) and abs(window.durations[0] - 2.3) < 1e-9
+
+
+def test_minus_always_trims_the_end_even_in_avant_mode(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=[(0, 2.0), (1, 2.0)])
+    window.set_direction(0, preview_ui.DIRECTION_BEFORE)
+    window.shrink(0)
+    assert window.shots[0] == (0, 2.0)  # le début ne bouge pas
+    assert window.durations[0] == 1.5     # « − » rogne toujours la fin (D19)
+
+
+def test_avant_cap_is_min_slot_max_and_headroom_no_kept_overlap(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=[(0, 1.0), (1, 2.0)])
+    window.set_direction(0, preview_ui.DIRECTION_BEFORE)
+    window.lengthen(0)  # slot_max = 2.0 (shot 1 kept): no room, no overlap of a kept shot
+    assert window.shots[0] == (0, 1.0) and window.durations[0] == 2.0
+    window.exclude(1)  # slot_max = 5.0; headroom durée + début = 3.0
+    window.lengthen(0)
+    assert window.shots[0] == (0, 0.5) and window.durations[0] == 2.5
+    window.lengthen(0)
+    assert window.shots[0] == (0, 0.0) and window.durations[0] == 3.0  # headroom cap, fin fixe
+    window.lengthen(0)  # cap atteint: aucun changement
+    assert window.shots[0] == (0, 0.0) and window.durations[0] == 3.0
+    # invariant début + durée ≤ durée source − 0,5 s (AC-30)
+    assert window.shots[0][1] + window.durations[0] <= CATALOG[0]["duration"] - 0.5 + 1e-9
+
+
+def test_confirm_emits_shifted_triplet_after_avant_extension(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=[(0, 2.0), (1, 2.0)])
+    window.exclude(1)
+    window.set_direction(0, preview_ui.DIRECTION_BEFORE)
+    window.lengthen(0)
+    window.confirm()
+    assert window.result == [(0, 1.5, 2.5), None]  # D4: triplet déplacé (AC-31)
+
+
+def test_direction_and_drawn_start_reset_on_keep_replace_regenerate(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=[(0, 2.0), (1, 2.0)])
+    window.exclude(1)
+    window.set_direction(0, preview_ui.DIRECTION_BEFORE)
+    window.lengthen(0)
+    assert window.shots[0] == (0, 1.5)
+    window.exclude(0)
+    window.keep(0)  # « Garder » après « Exclure »
+    assert window.directions[0] == preview_ui.DIRECTION_AFTER
+    assert window.shots[0] == (0, 2.0)  # début tiré restauré (AC-31)
+    assert window.durations[0] == 2.0
+    window.set_direction(0, preview_ui.DIRECTION_BEFORE)
+    window.replace(0)  # the reroll stub returns (1, 3.0)
+    assert window.directions[0] == preview_ui.DIRECTION_AFTER
+    assert window.shots[0] == (1, 3.0)
+    window.set_direction(0, preview_ui.DIRECTION_BEFORE)
+    window.regenerate_all()  # confirm mode: first click arms, second executes
+    window.regenerate_all()
+    assert window.directions == [preview_ui.DIRECTION_AFTER] * 2
+    assert window.shots == [(0, 0.0), (1, 2.0)]
+
+
+def test_resumed_preview_opens_in_apres_direction(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=list(RESUMED), cuts=CUTS3)
+    assert window.directions == [preview_ui.DIRECTION_AFTER] * 3  # reprise : toujours Après (D19)
+
+
+def test_thumbnail_reloaded_with_new_start_after_avant_extension(tmp_path):
+    window, _, pool = make_window(tmp_path, shots=[(0, 2.0), (1, 2.0)])
+    window.exclude(1)
+    pool.submit.reset_mock()
+    window.set_direction(0, preview_ui.DIRECTION_BEFORE)
+    window.lengthen(0)
+    assert pool.submit.call_count == 1  # one new thumbnail job for the moved start
+    args = pool.submit.call_args.args
+    assert args[0] is preview_ui.extract_thumbnail
+    assert args[3] == 1.5  # -ss = nouveau début (AC-UI-13)
+    pool.submit.reset_mock()
+    window.set_direction(0, preview_ui.DIRECTION_AFTER)
+    window.lengthen(0)  # Après keeps the start: no reload
+    pool.submit.assert_not_called()
+
+
+def test_direction_buttons_have_explicit_tooltip_text(tmp_path):
+    with mock.patch.object(preview_ui, "ToolTip") as tooltip:
+        make_window(tmp_path)
+    texts = [call.args[1] for call in tooltip.call_args_list]
+    assert any("avant" in text.lower() for text in texts)   # AC-UI-14
+    assert any("après" in text.lower() for text in texts)
