@@ -31,6 +31,8 @@ CONFIRM_TIMEOUT_MS = 5000     # seconds*1000: the confirm label reverts after 5 
 FILL_COMPLETED = "Complété : +{added} plan(s) — la sélection couvre toute la chanson ({song:.1f} s)."
 FILL_HOLE = "Trou restant : {hole:.1f} s — ajoutez des rushs ou gardez des plans plus longs."
 CLOSE_GAPS = "Combler les trous"
+HOLES_QUESTION = ("Il reste {hole:.1f} s sans image (écran noir).\n\n"
+                  "Oui : combler puis écrire le projet.\nNon : écrire avec les trous.")
 ADD_MUSIC = "Ajouter un morceau…"
 ADD_MUSIC_WARNING = ("Ajouter un morceau retire tous les plans sur la nouvelle durée : "
                      "vos réglages actuels seront perdus. Continuer ?")
@@ -39,6 +41,8 @@ MAX_EXCLUSIONS = 3        # third exclusion of a slot: it is dropped, the previo
 ABSORBED = "Retiré : le plan précédent est allongé."
 ZOOM_IN, ZOOM_OUT = "Zoom +", "Zoom −"
 ZOOM_STEP, ZOOM_MAX = 1.5, 20.0
+SHORT_SLOT = 1.0          # an empty slot shorter than this goes to the previous shot
+GRAB_PIXELS = 7           # distance to a red bar that grabs it
 SLIDE_LEFT, SLIDE_RIGHT = "◀", "▶"
 TRANSITION_LEGEND = ("C = coupe sèche · F = fondu (court 0,2 s / long 0,6 s) · B = balayage (0,3 s). "
                      "Chaque transition peut glisser dans sa bande de slack (± la moitié de sa durée) "
@@ -189,7 +193,8 @@ class PreviewWindow:
                  reroll, regenerate, ffmpeg, thumb_dir, ffplay=None, initial=None,
                  transitions=None, add_music=False):
         self.add_music_available = add_music
-        self.root, self.catalog, self.cuts = root, catalog, cuts
+        self.root, self.catalog, self.cuts = root, catalog, list(cuts)
+        self.source_cuts = cuts
         self.beat_times, self.reroll, self.regenerate = beat_times, reroll, regenerate
         self.ffmpeg, self.thumb_dir = ffmpeg, thumb_dir
         self.ffplay = resolve_ffplay(ffplay)
@@ -253,8 +258,10 @@ class PreviewWindow:
         self.timeline.configure(xscrollcommand=xscroll.set)
         self.timeline.bind("<ButtonPress-1>", self.on_press)
         self.timeline.bind("<ButtonRelease-1>", self.on_release)
+        self.timeline.bind("<B1-Motion>", self.on_drag)
+        self.timeline.bind("<Motion>", self.on_hover)
+        self.timeline.bind("<MouseWheel>", self.scroll_timeline)
         self.timeline.bind("<Control-MouseWheel>", self.on_zoom_wheel)
-        self.timeline.bind("<Shift-MouseWheel>", lambda e: self.scroll_timeline(e))
         self.timeline.bind("<Configure>", lambda e: self.draw_timeline())
         # D17/AC-UI-5: the transition legend is widget text (the only AT channel in tkinter)
         self.legend = tk.Label(self.root, text=TRANSITION_LEGEND, anchor="w", justify="left",
@@ -360,7 +367,7 @@ class PreviewWindow:
         self.fill_status.pack(side="left", padx=12)
         cancel = ttk.Button(bar, text="Annuler", command=self.cancel)
         cancel.pack(side="right", padx=4)
-        self.confirm_button = ttk.Button(bar, text="Confirmer", command=self.confirm)
+        self.confirm_button = ttk.Button(bar, text="Confirmer", command=self.ask_confirm)
         self.confirm_button.pack(side="right")
         self.summary = ttk.Label(bar)
         self.summary.pack(side="right", padx=12)
@@ -530,7 +537,16 @@ class PreviewWindow:
         card["duration"].configure(
             text=(f"{duration:.1f} s" + (f" {' '.join(markers)}" if markers else "")))
 
+    def limit_durations(self):
+        """No overlap: a kept shot stops at the next kept one, and an empty
+        slot shows its own length."""
+        for index in range(len(self.shots)):
+            limit = self.slot_max(index) if self.kept[index] else self.cut_duration(index)
+            self.durations[index] = (min(self.durations[index], limit)
+                                     if self.kept[index] else limit)
+
     def refresh_all(self):
+        self.limit_durations()
         for index in range(len(self.shots)):
             self.refresh_card(index)
         self.draw_timeline()
@@ -569,6 +585,12 @@ class PreviewWindow:
             if not self.kept[index] and not self.covered(index):
                 middle = (self.cuts[index] + self.cuts[index + 1]) / 2 * scale
                 canvas.create_text(middle, 56, text="+", fill="#006400",
+                                   font=("TkDefaultFont", 14, "bold"))
+        for index in range(len(self.shots)):
+            gap = self.cut_duration(index) - self.durations[index]
+            if self.kept[index] and gap > HOLE_TOLERANCE:
+                middle = (self.cuts[index + 1] - gap / 2) * scale
+                canvas.create_text(middle, 40, text="+", fill="#006400",
                                    font=("TkDefaultFont", 14, "bold"))
         for cut in self.cuts:
             canvas.create_line(cut * scale, 14, cut * scale, 64, fill="red")
@@ -697,6 +719,8 @@ class PreviewWindow:
                 continue
             if self.kept[index] and self.covered_slots(index) > 0:
                 continue  # an extended shot keeps its length
+            if not self.kept[index] and slot < SHORT_SLOT and self.absorb(index):
+                continue
             if not self.kept[index] or self.shots[index] is None:
                 self.shots[index] = self.draw_between(index)
                 self.drawn[index] = self.shots[index][1]
@@ -810,6 +834,9 @@ class PreviewWindow:
     def fill_hole(self, index):
         """The « + » of the timeline: puts an excerpt in this hole."""
         self.stop_playback()
+        if self.cut_duration(index) < SHORT_SLOT and self.absorb(index):
+            self.refresh_all()
+            return
         self.release(index)
         self.shots[index] = self.draw_between(index)
         self.drawn[index] = self.shots[index][1]
@@ -850,27 +877,125 @@ class PreviewWindow:
             width = TIMELINE_WIDTH  # not displayed yet
         return (width - 2) / self.cuts[-1] * self.zoom
 
+    def seconds_at(self, x):
+        return self.timeline.canvasx(x) / self.timeline_scale()
+
     def slot_at(self, x):
-        seconds = self.timeline.canvasx(x) / self.timeline_scale()
+        seconds = self.seconds_at(x)
         return next((i for i in range(len(self.shots))
                      if self.cuts[i] <= seconds < self.cuts[i + 1]), None)
 
+    def block_at(self, x):
+        """The slot whose drawn block is under the pointer (None in a gap)."""
+        index = self.slot_at(x)
+        if (index is None or not self.kept[index]
+                or self.seconds_at(x) >= self.cuts[index] + self.durations[index]):
+            return None
+        return index
+
+    def bar_at(self, x):
+        """The red bar between two shots under the pointer, or None."""
+        position, scale = self.timeline.canvasx(x), self.timeline_scale()
+        near = [(abs(self.cuts[i] * scale - position), i) for i in range(1, len(self.shots))]
+        distance, index = min(near, default=(None, None))
+        return index if index is not None and distance <= GRAB_PIXELS else None
+
+    def fit(self, index):
+        """Gives a kept shot the length of its slot, moving its start earlier
+        when the video ends too soon."""
+        if not self.kept[index] or self.shots[index] is None:
+            return
+        video, start = self.shots[index]
+        source = self.catalog[video]["duration"] - 0.5
+        self.durations[index] = max(MIN_DURATION, min(self.cut_duration(index), source))
+        start = max(0.0, min(start, source - self.durations[index]))
+        self.shots[index], self.drawn[index] = (video, start), start
+
+    def snapshot(self, bar):
+        """State of the two shots around a bar, to replay a drag from its origin."""
+        return (self.cuts[bar], [(i, self.shots[i], self.drawn[i], self.durations[i])
+                                 for i in (bar - 1, bar)])
+
+    def move_bar(self, bar, seconds, origin):
+        """Moves the cut between two shots: one gets longer, the other shorter.
+        The right shot keeps showing the same images at the same time."""
+        cut, slots = origin
+        for i, shot, drawn, duration in slots:
+            self.shots[i], self.drawn[i], self.durations[i] = shot, drawn, duration
+        self.cuts[bar] = cut
+        covers = {i: self.covered_slots(i) for i in range(len(self.shots)) if self.kept[i]}
+        moved = max(self.cuts[bar - 1] + MIN_DURATION,
+                    min(seconds, self.cuts[bar + 1] - MIN_DURATION))
+        self.cuts[bar] = moved
+        if covers.get(bar - 1) == 0:
+            self.fit(bar - 1)
+        if self.shots[bar] is not None:
+            video, start = self.shots[bar]
+            self.shots[bar] = (video, max(0.0, start + moved - cut))
+            if covers.get(bar, 0) == 0:
+                self.fit(bar)
+        for index, count in covers.items():
+            if count:  # still covers the same empty slots, at their new length
+                self.durations[index] = self.span(index, index + count)
+        self.limit_durations()
+
+    def on_hover(self, event):
+        self.timeline.configure(
+            cursor="sb_h_double_arrow" if self.bar_at(event.x) is not None else "")
+
     def on_press(self, event):
-        self.drag = self.slot_at(event.x)
+        bar = self.bar_at(event.x)
+        if bar is not None:
+            self.stop_playback()
+            self.drag = ("bar", bar, self.snapshot(bar))
+        else:
+            self.drag = ("block", self.slot_at(event.x), self.block_at(event.x))
+
+    def on_drag(self, event):
+        if self.drag is None:
+            return
+        if self.drag[0] == "bar":
+            self.move_bar(self.drag[1], self.seconds_at(event.x), self.drag[2])
+            self.draw_timeline()
+        elif self.drag[2] is not None:
+            self.timeline.configure(cursor="fleur")  # a block is being carried
 
     def on_release(self, event):
-        source, target = self.drag, self.slot_at(event.x)
-        self.drag = None
-        if source is None or target is None:
+        drag, self.drag = self.drag, None
+        if drag is None:
             return
-        if source != target:
-            if self.kept[source]:
-                self.move_block(source, target)
-        elif not self.kept[source] and not self.covered(source):
-            self.fill_hole(source)
-        else:  # a click on a block shows its card in the list
+        self.timeline.configure(cursor="")
+        if drag[0] == "bar":
+            bar = drag[1]
+            self.move_bar(bar, self.seconds_at(event.x), drag[2])
+            self.load_thumbnails([i for i in (bar - 1, bar) if self.shots[i] is not None])
+            self.refresh_all()
+            return
+        _, pressed, block = drag
+        slot, target = self.slot_at(event.x), self.block_at(event.x)
+        if block is None:  # pressed on a gap: a click on its « + » fills it
+            if slot is not None and slot == pressed:
+                if not self.kept[slot]:
+                    if not self.covered(slot):
+                        self.fill_hole(slot)
+                else:
+                    self.fit(slot)
+                    self.load_thumbnails([slot])
+                    self.refresh_all()
+        elif target == block:  # a click on a block shows its card in the list
             self.scroll_canvas.yview_moveto(
-                self.cards[source]["frame"].winfo_y() / max(1, self.list_frame.winfo_height()))
+                self.cards[block]["frame"].winfo_y() / max(1, self.list_frame.winfo_height()))
+        elif target is not None:
+            self.move_block(block, target)
+        elif slot == block - 1 and self.kept[slot]:
+            # Dragged into the gap before it: the block sticks to the previous one
+            origin = self.snapshot(block)
+            self.stop_playback()
+            self.move_bar(block, self.cuts[slot] + self.durations[slot], origin)
+            self.load_thumbnails([block])
+            self.refresh_all()
+        elif slot is not None and not self.kept[slot]:
+            self.move_block(block, slot)
 
     def set_zoom(self, zoom):
         left = self.timeline.xview()[0]
@@ -1001,9 +1126,22 @@ class PreviewWindow:
         self.load_thumbnails(range(len(self.shots)))
         self.refresh_all()
 
+    def ask_confirm(self):
+        """The « Confirmer » button: never writes a black hole without asking."""
+        hole = self.cuts[-1] - self.cuts[0] - self.kept_coverage()
+        if any(self.kept) and hole > HOLE_TOLERANCE:
+            answer = messagebox.askyesnocancel("Trous dans le montage",
+                                               HOLES_QUESTION.format(hole=hole), parent=self.root)
+            if answer is None:
+                return
+            if answer:
+                self.close_gaps()
+        self.confirm()
+
     def confirm(self):
         if not any(self.kept):
             return
+        self.source_cuts[:] = self.cuts  # the project is written on the moved bars
         # D4: (video index, start, duration) per kept shot, None per excluded one
         self.result = [(shot[0], shot[1], self.durations[i]) if self.kept[i] else None
                        for i, shot in enumerate(self.shots)]
