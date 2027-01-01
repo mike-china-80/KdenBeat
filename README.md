@@ -55,7 +55,7 @@ Le code est dans [auto_beat.py](auto_beat.py). Le dossier, la musique et la sort
 
 | Paramètre | Rôle | Valeur par défaut |
 |---|---|---|
-| `-d`, `--dir` | dossier des rushs GoPro, sans les sous-dossiers | `C:\202612_ski` |
+| `-d`, `--dir` | dossier des rushs GoPro, sans les sous-dossiers | aucun : dérivé du projet repris avec `-r`, sinon le dossier de travail intégré |
 | `-m`, `--music` | nom du MP3 dans ce dossier, ou chemin complet | `Kaiser Chiefs - Na Na Na Na Naa (Official Video).mp3` |
 | `-o`, `--output` | nom ou chemin complet du projet à créer | `montage_ski_beat_vXX.kdenlive` dans le dossier des rushs |
 | `--seed` | graine entière pour reproduire la sélection des plans | aucune (tirage aléatoire) |
@@ -70,12 +70,15 @@ python auto_beat.py --dir "D:\ski_2027" --music "LonelyBoy.mp3"
 Lancé **sans aucun argument**, `python auto_beat.py` ouvre la fenêtre « Lancer un montage » (tkinter, déjà fourni avec Python) :
 
 * cinq groupes de champs : **dossier** (texte + « Parcourir… »), **musique** (texte + « Parcourir… », navigation ou saisie libre), **« Reprendre un projet existant »** (sélecteur de fichier `.kdenlive`), tirage **« Aléatoire »** (défaut) avec **« Graine »** entière optionnelle, **« Aperçu avant écriture »** cochée par défaut ;
-* deux boutons : **« Lancer »** exécute le montage avec les paramètres saisis (aucune action de pipeline avant ce clic) ; **« Annuler »** — ou Escape, ou la fermeture de la fenêtre — ferme sans rien écrire et sort avec le code 0.
+* deux boutons : **« Lancer »** exécute le montage avec les paramètres saisis (aucune action de pipeline avant ce clic) ; **« Annuler »** — ou Escape, ou la fermeture de la fenêtre — ferme sans rien écrire et sort avec le code 0 ;
+* avec un projet repris valide dans « Reprendre un projet existant », **« Lancer »** est actif **sans saisir ni dossier ni musique** : ces deux champs sont pré-remplis en lecture seule avec « repris du projet » dans les légendes des groupes (dossier dérivé du projet, musique restaurée) ; vider la reprise réengage la saisie obligatoire.
 
 Dès qu'un argument est présent (`-h`, `-d`, `-m`, `-o`, `--seed`, `-p`, `-r`), le lanceur n'est jamais ouvert et le comportement est celui de la ligne de commande. Sans argument mais sans affichage (ou sans `tkinter`), le script affiche `No display available: falling back to the default CLI run.` puis effectue le run CLI par défaut de la 1.1.1.
 
 #### Reprendre un projet existant (`--resume`)
 Avec `-r` (ou « Reprendre un projet existant » dans le lanceur), le projet `.kdenlive` indiqué est lu **sans jamais être modifié** : les plans `(index, début, durée)`, les statuts gardé/exclu et la musique sont restaurés (les coupes et les transitions sont recalculées), et si l'aperçu est actif la fenêtre s'ouvre pré-remplie. **Confirmer** écrit alors une **nouvelle** version `_vNN` — le projet source reste inchangé octet par octet ; **Annuler** n'écrit rien.
+
+**Depuis la 1.3.0, `-r` seul suffit : ni le dossier ni la musique ne sont à saisir.** La musique est restaurée du projet (`chain_music`) et le dossier des rushs est dérivé du parent commun des vidéos du projet (repli sur le dossier du fichier `.kdenlive` ; si la dérivation échoue, E9, rien n'est écrit). Dans le lanceur, un projet repris valide rend « Lancer » cliquable sans saisir dossier ni musique, et pré-remplit ces deux champs en lecture seule avec « repris du projet » dans les légendes.
 
 ```bash
 python auto_beat.py -r montage_ski_beat_v01.kdenlive
@@ -87,10 +90,10 @@ Un projet illisible ou invalide produit le message anglais `Cannot resume: '<che
 Exemple avec un projet de sortie en chemin relatif :
 
 ```bash
-python auto_beat.py --dir "D:\GoPro\ski2024\total" --music "bloc-party-banquet.mp3" -o "..\export\ski2024"
+python auto_beat.py --dir "D:\GoPro\ski2024\total" --music "bloc-party-banquet.mp3" -o "export\ski2024"
 ```
 
-Un chemin relatif passé à `-o` part du dossier des vidéos (`--dir`), pas du dossier courant : le projet créé est ici `D:\GoPro\ski2024\export\ski2024.kdenlive`.
+Un chemin relatif passé à `-o` part du dossier des vidéos (`--dir`, ou du dossier dérivé de la reprise), pas du dossier courant : le projet créé est ici `D:\GoPro\ski2024\total\export\ski2024.kdenlive`. Un `-o` relatif qui se résout hors de ce dossier (par exemple avec `..`) est rejeté avant toute écriture ; un `-o` en chemin complet absolu reste accepté.
 
 Chaque génération crée une nouvelle version dans ce dossier (`montage_ski_beat_v01.kdenlive`, `_v02`...), sans écraser les précédentes. Avec `-o`, le dossier de destination est créé au besoin ; si le fichier existe déjà, un numéro de version est ajouté.
 
@@ -102,7 +105,9 @@ python auto_beat.py --preview
 python auto_beat.py -p --seed 42 --dir "D:\ski_2027" --music "LonelyBoy.mp3"
 ```
 
-La fenêtre montre une timeline et une carte par plan (vignette, source, temps d'entrée et de sortie). Pour chaque plan, **Garder**, **Exclure** ou **Remplacer** ; **Tout régénérer** refait un tirage de tous les plans. **Confirmer** écrit le projet avec les seuls plans gardés ; **Annuler** (ou fermer la fenêtre) n'écrit rien. Aucun fichier n'est créé avant la confirmation.
+La fenêtre montre une timeline et une carte par plan (vignette, source, temps d'entrée et de sortie). Pour chaque plan, **Garder**, **Exclure** ou **Remplacer** — les deux boutons restent présents sur chaque carte et le bouton actif porte un marqueur texte (`✓ Garder` / `✗ Exclure`), tout comme la timeline (`{n}✓` sur un plan gardé, `{n}✗` sur un plan exclu) : l'état n'est jamais indiqué par la seule couleur. **Tous les plans sont gardés par défaut** ; exclure un plan déclenche un remplissage automatique des seuls slots exclus pour couvrir la longueur de la chanson quand c'est possible (les plans nouvellement générés sont eux-mêmes excluables) ; **Tout régénérer** refait un tirage de tous les plans, après confirmation (second clic dans les 5 s). **Confirmer** écrit le projet avec les seuls plans gardés ; **Annuler** (ou fermer la fenêtre) n'écrit rien. Aucun fichier n'est créé avant la confirmation.
+
+Chaque coupe de la timeline est ornée d'un marqueur de transition dans une bande de slack étiquetée — **C** = coupe sèche, **F** = fondu (court 0,2 s / long 0,6 s), **B** = balayage (0,3 s) — avec la légende affichée sous la timeline. Chaque transition peut glisser dans sa bande (± la moitié de sa durée) autour de la coupe : le timing entre transitions n'est pas strict, tandis que les plans restent calés sur la grille de beats.
 
 Chaque carte permet aussi de :
 
@@ -111,7 +116,7 @@ Chaque carte permet aussi de :
 
 Avec `--seed N`, la sélection est reproductible : la graine est affichée dans la console (`Seed: N`). Sans `--preview` ni `--seed`, le script se comporte comme en 1.0.0. Si aucun affichage ou `tkinter` n'est disponible, le script s'arrête avec le code 3. Un **Ctrl+C** pendant l'analyse des vidéos annule les tâches en attente, affiche `Analysis interrupted: no project written.` et se termine avec le **code 130**, sans écrire de projet.
 
-Spécifications : [version actuelle 1.2.0](docs/spec-v1.2.0.md), [version 1.0.0](docs/spec-v1.0.0-current.md), [version 1.1.0](docs/spec-v1.1.0.md) et [version 1.1.1](docs/spec-v1.1.1.md). Historique : [CHANGELOG.md](CHANGELOG.md).
+Spécifications : [version actuelle 1.3.0](docs/spec-v1.3.0.md), [version 1.2.0](docs/spec-v1.2.0.md), [version 1.0.0](docs/spec-v1.0.0-current.md), [version 1.1.0](docs/spec-v1.1.0.md) et [version 1.1.1](docs/spec-v1.1.1.md). Historique : [CHANGELOG.md](CHANGELOG.md).
 
 ### C. Lancer le script
 1. Place tes fichiers `.MP4` de GoPro et le fichier audio dans `C:\202612_ski`.
