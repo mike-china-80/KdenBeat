@@ -60,10 +60,29 @@ Le code est dans [auto_beat.py](auto_beat.py). Le dossier, la musique et la sort
 | `-o`, `--output` | nom ou chemin complet du projet à créer | `montage_ski_beat_vXX.kdenlive` dans le dossier des rushs |
 | `--seed` | graine entière pour reproduire la sélection des plans | aucune (tirage aléatoire) |
 | `-p`, `--preview` | ouvre la fenêtre d'aperçu des plans avant d'écrire le projet | désactivé |
+| `-r`, `--resume` | reprend un projet `.kdenlive` existant en lecture seule, puis écrit une nouvelle version | aucune |
 
 ```bash
 python auto_beat.py --dir "D:\ski_2027" --music "LonelyBoy.mp3"
 ```
+
+#### Sans aucun argument : le lanceur graphique
+Lancé **sans aucun argument**, `python auto_beat.py` ouvre la fenêtre « Lancer un montage » (tkinter, déjà fourni avec Python) :
+
+* cinq groupes de champs : **dossier** (texte + « Parcourir… »), **musique** (texte + « Parcourir… », navigation ou saisie libre), **« Reprendre un projet existant »** (sélecteur de fichier `.kdenlive`), tirage **« Aléatoire »** (défaut) avec **« Graine »** entière optionnelle, **« Aperçu avant écriture »** cochée par défaut ;
+* deux boutons : **« Lancer »** exécute le montage avec les paramètres saisis (aucune action de pipeline avant ce clic) ; **« Annuler »** — ou Escape, ou la fermeture de la fenêtre — ferme sans rien écrire et sort avec le code 0.
+
+Dès qu'un argument est présent (`-h`, `-d`, `-m`, `-o`, `--seed`, `-p`, `-r`), le lanceur n'est jamais ouvert et le comportement est celui de la ligne de commande. Sans argument mais sans affichage (ou sans `tkinter`), le script affiche `No display available: falling back to the default CLI run.` puis effectue le run CLI par défaut de la 1.1.1.
+
+#### Reprendre un projet existant (`--resume`)
+Avec `-r` (ou « Reprendre un projet existant » dans le lanceur), le projet `.kdenlive` indiqué est lu **sans jamais être modifié** : les plans `(index, début, durée)`, les statuts gardé/exclu et la musique sont restaurés (les coupes et les transitions sont recalculées), et si l'aperçu est actif la fenêtre s'ouvre pré-remplie. **Confirmer** écrit alors une **nouvelle** version `_vNN` — le projet source reste inchangé octet par octet ; **Annuler** n'écrit rien.
+
+```bash
+python auto_beat.py -r montage_ski_beat_v01.kdenlive
+python auto_beat.py -r montage_ski_beat_v01.kdenlive -p --seed 42
+```
+
+Un projet illisible ou invalide produit le message anglais `Cannot resume: '<chemin>' is not a readable Kdenlive project.`, n'écrit aucun fichier, n'affiche aucune trace Python, et sort avec le code 0 (code 2 avec `-p`).
 
 Exemple avec un projet de sortie en chemin relatif :
 
@@ -92,7 +111,7 @@ Chaque carte permet aussi de :
 
 Avec `--seed N`, la sélection est reproductible : la graine est affichée dans la console (`Seed: N`). Sans `--preview` ni `--seed`, le script se comporte comme en 1.0.0. Si aucun affichage ou `tkinter` n'est disponible, le script s'arrête avec le code 3. Un **Ctrl+C** pendant l'analyse des vidéos annule les tâches en attente, affiche `Analysis interrupted: no project written.` et se termine avec le **code 130**, sans écrire de projet.
 
-Spécifications : [version actuelle 1.0.0](docs/spec-v1.0.0-current.md), [version 1.1.0](docs/spec-v1.1.0.md) et [version 1.1.1](docs/spec-v1.1.1.md). Historique : [CHANGELOG.md](CHANGELOG.md).
+Spécifications : [version actuelle 1.2.0](docs/spec-v1.2.0.md), [version 1.0.0](docs/spec-v1.0.0-current.md), [version 1.1.0](docs/spec-v1.1.0.md) et [version 1.1.1](docs/spec-v1.1.1.md). Historique : [CHANGELOG.md](CHANGELOG.md).
 
 ### C. Lancer le script
 1. Place tes fichiers `.MP4` de GoPro et le fichier audio dans `C:\202612_ski`.
@@ -100,6 +119,7 @@ Spécifications : [version actuelle 1.0.0](docs/spec-v1.0.0-current.md), [versio
    ```bash
    python auto_beat.py
    ```
+   Sans argument, la fenêtre « Lancer un montage » s'ouvre : choisis le dossier et la musique, puis clique sur **« Lancer »**. Avec des arguments, la ligne de commande s'exécute directement (le lanceur n'est jamais ouvert).
 3. Le script affiche le nom du projet généré, par exemple **`montage_ski_beat_v01.kdenlive`**.
 
 Le script utilise le `ffmpeg` fourni avec Kdenlive et la carte NVIDIA pour analyser les vidéos. Il produit :

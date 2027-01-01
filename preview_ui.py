@@ -143,16 +143,29 @@ class ToolTip:
 class PreviewWindow:
     """The window: timeline, scrolling list of shot cards, action bar."""
 
+    @staticmethod
+    def _slot_shot(slot):
+        """Normalizes one D4 slot entry to None (empty slot) or a (video index, start) pair."""
+        return None if slot is None else (slot[0], slot[1])
+
     def __init__(self, root, catalog, cuts, beat_times, music_path, shots,
-                 reroll, regenerate, ffmpeg, thumb_dir, ffplay=None):
+                 reroll, regenerate, ffmpeg, thumb_dir, ffplay=None, initial=None):
         self.root, self.catalog, self.cuts = root, catalog, cuts
         self.beat_times, self.reroll, self.regenerate = beat_times, reroll, regenerate
         self.ffmpeg, self.thumb_dir = ffmpeg, thumb_dir
         self.ffplay = resolve_ffplay(ffplay)
         self.play_available = player_available(self.ffplay)
-        self.shots = list(shots)
-        self.kept = [True] * len(shots)
-        self.durations = [b - a for a, b in zip(cuts, cuts[1:])]  # single source of durations
+        # One shots contract (ADR-4), shared with write_project (D4): each slot is
+        # None (excluded/empty slot), (video index, start), or (video index, start,
+        # duration) for a resumed duration override. `initial` carries the resumed
+        # state and takes precedence over the freshly computed `shots`.
+        state = list(shots if initial is None else initial)
+        if len(state) != len(shots):
+            raise ValueError("initial state must have one entry per shot")
+        self.shots = [self._slot_shot(slot) for slot in state]
+        self.kept = [slot is not None for slot in state]
+        self.durations = [slot[2] if slot is not None and len(slot) > 2 else b - a
+                          for slot, a, b in zip(state, cuts, cuts[1:])]  # single source of durations
         self.result = None
         self.images = [None] * len(shots)    # references kept so tkinter does not drop them
         self.cards = []
@@ -226,8 +239,8 @@ class PreviewWindow:
         play = ttk.Button(buttons,
                           text=PLAY if self.play_available else PLAYER_UNAVAILABLE,
                           command=lambda i=index: self.toggle_play(i))
-        if not self.play_available:
-            play.state(["disabled"])
+        if not self.play_available or self.shots[index] is None:
+            play.state(["disabled"])  # an empty (resumed excluded) slot has nothing to play
         play.pack(side="left", padx=2)
         minus = ttk.Button(resize, text="−", width=3, command=lambda i=index: self.shrink(i))
         minus.pack(side="left")
@@ -261,6 +274,8 @@ class PreviewWindow:
         self.generation += 1
         generation = self.generation
         for index in indexes:
+            if self.shots[index] is None:  # empty slot: no source frame to extract
+                continue
             video, start = self.shots[index]
             path = os.path.join(self.thumb_dir, f"shot_{index:04d}_{generation}.png")
             self.pending_thumbnails[index] = (path, self.pool.submit(
@@ -313,6 +328,8 @@ class PreviewWindow:
 
     def start_playback(self, index):
         """Plays [start, start+current duration] of the shot; returns a Popen handle or None."""
+        if self.shots[index] is None:  # empty slot: nothing to play
+            return None
         video, start = self.shots[index]
         source = self.catalog[video]["path"]
         duration = self.durations[index]
@@ -347,16 +364,25 @@ class PreviewWindow:
     def refresh_play_buttons(self):
         for index, card in enumerate(self.cards):
             card["play"].configure(text=STOP if index == self.playing else PLAY)
+            if self.shots[index] is None:
+                card["play"].state(["disabled"])
+            elif self.play_available:
+                card["play"].state(["!disabled"])
 
     # ---- display ------------------------------------------------------
     def refresh_card(self, index):
-        video, start = self.shots[index]
-        end = start + self.durations[index]
         card = self.cards[index]
-        card["info"].configure(text=(
-            f"Plan {index + 1} — {os.path.basename(self.catalog[video]['path'])}\n"
-            f"Entrée {format_time(start)}  Sortie {format_time(end)}\n"
-            f"Position {format_time(self.cuts[index])}  Durée {self.durations[index]:.1f} s"))
+        if self.shots[index] is None:  # resumed excluded slot: no source video
+            card["info"].configure(text=(
+                f"Plan {index + 1} — aucun rush\n"
+                f"Position {format_time(self.cuts[index])}  Durée {self.durations[index]:.1f} s"))
+        else:
+            video, start = self.shots[index]
+            end = start + self.durations[index]
+            card["info"].configure(text=(
+                f"Plan {index + 1} — {os.path.basename(self.catalog[video]['path'])}\n"
+                f"Entrée {format_time(start)}  Sortie {format_time(end)}\n"
+                f"Position {format_time(self.cuts[index])}  Durée {self.durations[index]:.1f} s"))
         card["status"].configure(text=KEPT if self.kept[index] else EXCLUDED)
         self.update_resize_controls(index)
 
@@ -422,6 +448,8 @@ class PreviewWindow:
 
     def source_max(self, index):
         """Longest excerpt the source video can still provide (0.5 s margin)."""
+        if self.shots[index] is None:  # empty slot: no source video
+            return MIN_DURATION
         video, start = self.shots[index]
         return max(MIN_DURATION, self.catalog[video]["duration"] - start - 0.5)
 
@@ -450,6 +478,9 @@ class PreviewWindow:
     def keep(self, index):
         if index == self.playing:  # any state change on the playing card stops playback
             self.stop_playback()
+        if self.shots[index] is None:  # resumed empty slot: pick a shot for it first
+            self.shots[index] = self._slot_shot(self.reroll(self.shots, index))
+            self.load_thumbnails([index])
         self.kept[index] = True
         self.durations[index] = self.cut_duration(index)  # Garder resets the override (D2)
         self.refresh_all()
@@ -462,7 +493,7 @@ class PreviewWindow:
 
     def replace(self, index):
         self.stop_playback()
-        self.shots[index] = self.reroll(self.shots, index)
+        self.shots[index] = self._slot_shot(self.reroll(self.shots, index))
         # the current duration is kept, re-clamped against the new source (D2)
         self.durations[index] = self.clamp_duration(index, self.durations[index])
         self.load_thumbnails([index])
@@ -470,7 +501,7 @@ class PreviewWindow:
 
     def regenerate_all(self):
         self.stop_playback()
-        self.shots = list(self.regenerate())
+        self.shots = [self._slot_shot(slot) for slot in self.regenerate()]
         self.kept = [True] * len(self.shots)
         self.durations = [self.cut_duration(i) for i in range(len(self.shots))]  # overrides reset
         self.load_thumbnails(range(len(self.shots)))
@@ -504,7 +535,7 @@ class PreviewWindow:
 
 
 def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerate, ffmpeg,
-                 ffplay=None):
+                 ffplay=None, initial=None):
     """Opens the preview window and blocks until Confirm or Cancel.
 
     Args:
@@ -517,6 +548,11 @@ def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerat
         regenerate: regenerate() -> a fresh list of shots.
         ffmpeg: ffmpeg executable used for the thumbnails and the fallback excerpt.
         ffplay: ffplay executable used for playback; resolved from the PATH when None.
+        initial: optional resumed state (D12/F8), one entry per shot in the D4
+            contract — None for an excluded slot, (video index, start), or
+            (video index, start, duration) for a duration override. When given,
+            the window opens pre-filled with that state instead of the fresh
+            `shots`.
 
     Returns:
         A list aligned with the shots, with (video index, start, duration)
@@ -528,7 +564,7 @@ def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerat
         root = tk.Tk()
         window = PreviewWindow(root, catalog, cuts, beat_times, music_path, shots,
                                reroll, regenerate, ffmpeg=ffmpeg, thumb_dir=thumb_dir,
-                               ffplay=ffplay)
+                               ffplay=ffplay, initial=initial)
         try:
             root.mainloop()
         finally:

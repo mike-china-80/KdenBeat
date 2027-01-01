@@ -2,6 +2,18 @@
 
 Toutes les évolutions notables de montage_beat sont notées ici.
 
+## [1.2.0]
+
+### Ajouté
+- Fenêtre lanceur « Lancer un montage » ouverte par défaut quand `python auto_beat.py` est lancé **sans aucun argument** : dossier (texte + « Parcourir… »), musique (texte + « Parcourir… »), « Reprendre un projet existant », tirage « Aléatoire » avec « Graine » optionnelle, « Aperçu avant écriture » cochée par défaut, boutons « Lancer » / « Annuler ». Tout argument explicite conserve le comportement CLI de la 1.1.1 ; sans affichage ni `tkinter`, repli sur le run CLI par défaut avec une notice anglaise (jamais le code 3 dans ce cas).
+- Option `-r`/`--resume PROJECT` : reprise en **lecture seule** d'un projet `.kdenlive` existant — plans `(index, début, durée)`, statuts gardé/exclu et musique restaurés, coupes et transitions recalculées ; l'aperçu s'ouvre pré-rempli quand il est actif ; Confirmer écrit une **nouvelle** version `_vNN`, le projet source n'est jamais modifié. Projet illisible ou invalide : message anglais, code 0 sans aperçu / 2 avec aperçu, rien d'écrit, aucune trace.
+- Nouveaux modules : `launcher_ui.py` (tkinter, chargé seulement sans argument) et `project_io.py` (bibliothèque standard seule, parseur de reprise).
+- Spécification : [version 1.2.0](docs/spec-v1.2.0.md) (delta sur la 1.1.1 ; AC-13 amendé pour lister aussi `-r/--resume`).
+
+### Modifié
+- `python auto_beat.py --help` liste désormais exactement `-h`, `-d/--dir`, `-m/--music`, `-o/--output`, `--seed`, `-p/--preview` et `-r/--resume` — une seule option ajoutée, aucune retirée.
+- Sécurité de la reprise : rejet fail-closed de tout DOCTYPE/ENTITY avec plafond de taille, ressources relues validées (chemin absolu, existant, extension média, aucun scheme), `-protocol_whitelist file,pipe` sur chaque `-i` ffmpeg, composants de chemin dérivés du XML réduits au basename, sortie de reprise cantonnée au dossier des vidéos choisi sauf `-o` complet explicite.
+
 ## [1.1.1]
 
 ### Corrigé
