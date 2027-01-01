@@ -15,6 +15,8 @@ import cv2
 import librosa
 import numpy as np
 
+import project_io  # pure standard library: never pulls tkinter (spec v1.2.0 §1)
+
 # ================= CONFIGURATION =================
 # Default values, can be changed on the command line: --dir and --music
 WORKING_FOLDER = r"C:\202612_ski"   # Folder containing your GoPro footage (.MP4)
@@ -92,7 +94,9 @@ def read_keyframes(video_path, gpu):
     command = [FFMPEG, "-hide_banner", "-nostats"]
     if gpu:
         command += ["-hwaccel", "cuda"]  # NVIDIA decoding (NVDEC)
-    command += ["-skip_frame", "nokey", "-i", video_path, "-an", "-sn", "-dn",
+    # SEC-3: every ffmpeg -i is whitelisted to local files/pipes only
+    command += ["-skip_frame", "nokey", "-protocol_whitelist", "file,pipe",
+                "-i", video_path, "-an", "-sn", "-dn",
                 "-vf", "scale=160:90,format=gray,showinfo",
                 "-fps_mode", "passthrough", "-f", "rawvideo", "-"]
     res = subprocess.run(command, capture_output=True)
@@ -144,7 +148,8 @@ def creation_date(path):
 
     The Windows "date created" is not used: it is the date of the copy.
     """
-    res = subprocess.run([FFMPEG, "-hide_banner", "-i", path], capture_output=True)
+    res = subprocess.run([FFMPEG, "-hide_banner", "-protocol_whitelist", "file,pipe",
+                          "-i", path], capture_output=True)
     m = re.search(rb"creation_time\s*:\s*(\S+)", res.stderr)
     return m.group(1).decode() if m else ""
 
@@ -426,14 +431,27 @@ def load_preview():
         return None
     return preview_ui if preview_ui.display_available() else None
 
-def generate_kdenlive(folder, music, output=None, seed=None, preview=False):
+def load_launcher():
+    """Imports the launcher window lazily, so that tkinter is only needed with no argument.
+
+    Returns the launcher_ui module, or None when it or tkinter is unavailable.
+    """
+    try:
+        import launcher_ui
+    except ImportError:
+        return None
+    return launcher_ui if launcher_ui.display_available() else None
+
+def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resume=None):
     """Builds the montage; returns the process exit code.
 
     Soft input errors exit with 0 as in v1.0.0, or 2 with preview.
+    With resume, an existing .kdenlive project is loaded read-only (D12/F8):
+    its shots and music are restored, cuts and transitions are recomputed,
+    and a new versioned project is written — the source is never modified.
     """
     soft_error = 2 if preview else 0
     folder = os.path.abspath(folder)
-    music_path = os.path.join(folder, music)  # A full path is kept as is
     if not os.path.isdir(folder):
         print(f"Folder '{folder}' not found!")
         return soft_error
@@ -444,9 +462,21 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False):
     if not videos:
         print("No .MP4 video found in the folder!")
         return soft_error
-    if not os.path.exists(music_path):
-        print(f"Music file '{music_path}' not found!")
-        return soft_error
+    project_state = None
+    if resume is not None:
+        # D12 (MD-1, MD-7): read-only resume; an unreadable project is a soft
+        # input error (E9), never a traceback, and nothing is written.
+        try:
+            project_state = project_io.load_project(resume)
+        except project_io.ProjectLoadError:
+            print(f"Cannot resume: '{resume}' is not a readable Kdenlive project.")
+            return soft_error
+        music_path = project_state.music_path  # MD-4: the music is restored from chain_music
+    else:
+        music_path = os.path.join(folder, music)  # A full path is kept as is
+        if not os.path.exists(music_path):
+            print(f"Music file '{music_path}' not found!")
+            return soft_error
     preview_ui = None
     if preview:
         if not shutil.which(FFMPEG):
@@ -495,14 +525,24 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False):
         return 1
 
     transitions = choose_transitions(music_path, cuts) if TRANSITIONS else []
-    shots = None
+    # MD-4: a resumed project restores its shots (kept/excluded, duration
+    # overrides); the cuts and transitions above are recomputed, never parsed.
+    resumed_shots = None
+    if resume is not None:
+        try:
+            resumed_shots = project_io.shots_from_project(project_state, catalog, cuts, FPS)
+        except project_io.ProjectLoadError:
+            print(f"Cannot resume: '{resume}' is not a readable Kdenlive project.")
+            return soft_error
+    shots = resumed_shots
     if preview:
         durations = [(sec_to_frames(b) - sec_to_frames(a)) / FPS for a, b in zip(cuts, cuts[1:])]
         shots = preview_ui.show_preview(
             catalog, cuts, beat_times, music_path, compute_shots(catalog, durations),
             reroll=lambda current, i: reroll_shot(catalog, durations, current, i),
             regenerate=lambda: compute_shots(catalog, durations),
-            ffmpeg=FFMPEG, ffplay=FFPLAY)
+            ffmpeg=FFMPEG, ffplay=FFPLAY,
+            initial=resumed_shots)  # D12/F8: a resumed project opens pre-filled
         if shots is None:  # Cancelled: nothing is written
             return 0
     output_path = output_path_for(folder, output)
@@ -510,7 +550,7 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False):
     print(f"\nDone! Open '{output_path}' in Kdenlive.")
     return 0
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(description="GoPro montage cut on the beat, for Kdenlive.")
     parser.add_argument("-d", "--dir", default=WORKING_FOLDER,
                         help="folder containing the videos (default: %(default)s)")
@@ -522,8 +562,33 @@ def main():
                         help="random seed, to reproduce the shot selection")
     parser.add_argument("-p", "--preview", action="store_true",
                         help="open the preview window to review the selected shots before writing the project")
-    args = parser.parse_args()
-    code = generate_kdenlive(args.dir, args.music, args.output, args.seed, args.preview)
+    parser.add_argument("-r", "--resume", metavar="PROJECT",
+                        help="resume from an existing Kdenlive project (read-only), "
+                             "then write a new versioned project")
+    return parser
+
+def run_from_launcher():
+    """D11/D13/F7: the no-argument run opens the launcher window; returns the exit code."""
+    launcher = load_launcher()
+    if launcher is None:
+        # E10 (MD-3): no display or no tkinter — fall back to the v1.1.1 default CLI run
+        print("No display available: falling back to the default CLI run.")
+        return generate_kdenlive(WORKING_FOLDER, MUSIC_FILE)
+    config = launcher.show_launcher()
+    if config is None:  # Annuler, Escape or window close: nothing is written
+        return 0
+    return generate_kdenlive(config.folder, config.music, None, config.seed, config.preview,
+                             resume=config.resume)
+
+def main():
+    if len(sys.argv) == 1:
+        # D11 (MD-2): only a bare `python auto_beat.py` opens the launcher GUI
+        code = run_from_launcher()
+    else:
+        # Any explicit argument keeps the v1.1.1 CLI behavior; the launcher never opens
+        args = build_parser().parse_args()
+        code = generate_kdenlive(args.dir, args.music, args.output, args.seed, args.preview,
+                                 resume=args.resume)
     if code == 130:
         # Flush everything, then exit at once: a worker thread still blocked in a
         # native decode would otherwise delay a plain sys.exit.
