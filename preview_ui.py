@@ -5,13 +5,14 @@ thumbnails and playback excerpts live in a temporary folder removed when the
 window closes.
 """
 import os
+import random
 import shutil
 import subprocess
 import sys
 import tempfile
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
-from tkinter import ttk
+from tkinter import filedialog, messagebox, ttk
 
 THUMB_WIDTH, THUMB_HEIGHT = 160, 90
 TIMELINE_WIDTH, TIMELINE_HEIGHT = 1000, 70
@@ -29,6 +30,16 @@ CONFIRM_REGENERATE = "Confirmer la régénération ?"
 CONFIRM_TIMEOUT_MS = 5000     # seconds*1000: the confirm label reverts after 5 s (D15)
 FILL_COMPLETED = "Complété : +{added} plan(s) — la sélection couvre toute la chanson ({song:.1f} s)."
 FILL_HOLE = "Trou restant : {hole:.1f} s — ajoutez des rushs ou gardez des plans plus longs."
+CLOSE_GAPS = "Combler les trous"
+ADD_MUSIC = "Ajouter un morceau…"
+ADD_MUSIC_WARNING = ("Ajouter un morceau retire tous les plans sur la nouvelle durée : "
+                     "vos réglages actuels seront perdus. Continuer ?")
+HOLE_TOLERANCE = 0.05     # seconds: a smaller gap is only rounding
+MAX_EXCLUSIONS = 3        # third exclusion of a slot: it is dropped, the previous shot covers it
+ABSORBED = "Retiré : le plan précédent est allongé."
+ZOOM_IN, ZOOM_OUT = "Zoom +", "Zoom −"
+ZOOM_STEP, ZOOM_MAX = 1.5, 20.0
+SLIDE_LEFT, SLIDE_RIGHT = "◀", "▶"
 TRANSITION_LEGEND = ("C = coupe sèche · F = fondu (court 0,2 s / long 0,6 s) · B = balayage (0,3 s). "
                      "Chaque transition peut glisser dans sa bande de slack (± la moitié de sa durée) "
                      "autour de la coupe : le timing entre transitions n'est pas strict.")
@@ -176,7 +187,8 @@ class PreviewWindow:
 
     def __init__(self, root, catalog, cuts, beat_times, music_path, shots,
                  reroll, regenerate, ffmpeg, thumb_dir, ffplay=None, initial=None,
-                 transitions=None):
+                 transitions=None, add_music=False):
+        self.add_music_available = add_music
         self.root, self.catalog, self.cuts = root, catalog, cuts
         self.beat_times, self.reroll, self.regenerate = beat_times, reroll, regenerate
         self.ffmpeg, self.thumb_dir = ffmpeg, thumb_dir
@@ -208,6 +220,10 @@ class PreviewWindow:
         self.images = [None] * len(shots)    # references kept so tkinter does not drop them
         self.cards = []
         self.tab_order = []                   # focusable widgets, in authored Tab order
+        self.zoom = 1.0                       # timeline zoom factor
+        self.drag = None                      # slot pressed on the timeline
+        self.exclusions = [0] * len(shots)    # times each slot was excluded
+        self.rejected = [set() for _ in shots]  # excerpts refused for each slot
         self.generation = 0                   # makes thumbnail names unique after a redraw
         self.pending_thumbnails = {}          # index -> (path, future), polled via root.after
         self.players = {}                     # index -> Popen handle of a running player
@@ -231,7 +247,15 @@ class PreviewWindow:
     def build_timeline(self):
         self.timeline = tk.Canvas(self.root, width=TIMELINE_WIDTH, height=TIMELINE_HEIGHT,
                                   background="white", highlightthickness=1)
-        self.timeline.pack(side="top", fill="x", padx=6, pady=6)
+        self.timeline.pack(side="top", fill="x", padx=6, pady=(6, 0))
+        xscroll = ttk.Scrollbar(self.root, orient="horizontal", command=self.timeline.xview)
+        xscroll.pack(side="top", fill="x", padx=6, pady=(0, 6))
+        self.timeline.configure(xscrollcommand=xscroll.set)
+        self.timeline.bind("<ButtonPress-1>", self.on_press)
+        self.timeline.bind("<ButtonRelease-1>", self.on_release)
+        self.timeline.bind("<Control-MouseWheel>", self.on_zoom_wheel)
+        self.timeline.bind("<Shift-MouseWheel>", lambda e: self.scroll_timeline(e))
+        self.timeline.bind("<Configure>", lambda e: self.draw_timeline())
         # D17/AC-UI-5: the transition legend is widget text (the only AT channel in tkinter)
         self.legend = tk.Label(self.root, text=TRANSITION_LEGEND, anchor="w", justify="left",
                                wraplength=TIMELINE_WIDTH)
@@ -304,18 +328,33 @@ class PreviewWindow:
                            command=lambda i=index: self.set_direction(i, DIRECTION_AFTER))
         after.pack(side="left", padx=2)
         ToolTip(after, f"Allonger après la fin de l'extrait ({RESIZE_STEP_LABEL})")
+        left = ttk.Button(resize, text=SLIDE_LEFT, width=3,
+                          command=lambda i=index: self.slide(i, -RESIZE_STEP))
+        left.pack(side="left", padx=(8, 0))
+        ToolTip(left, f"Début et fin {RESIZE_STEP_LABEL} plus tôt dans la vidéo")
+        right = ttk.Button(resize, text=SLIDE_RIGHT, width=3,
+                           command=lambda i=index: self.slide(i, RESIZE_STEP))
+        right.pack(side="left")
+        ToolTip(right, f"Début et fin {RESIZE_STEP_LABEL} plus tard dans la vidéo")
         self.tab_order.extend([keep, exclude, replace, play, minus, duration, plus,
-                               before, after])
+                               before, after, left, right])
         return {"frame": card, "thumbnail": thumbnail, "info": info, "status": status,
                 "play": play, "keep": keep, "exclude": exclude, "replace": replace,
                 "minus": minus, "duration": duration, "plus": plus,
-                "before": before, "after": after}
+                "before": before, "after": after, "left": left, "right": right}
 
     def build_actions(self):
         bar = ttk.Frame(self.root, padding=6)
         bar.pack(side="bottom", fill="x")
         self.regenerate_button = ttk.Button(bar, text=REGENERATE_ALL, command=self.regenerate_all)
         self.regenerate_button.pack(side="left")
+        extra = [ttk.Button(bar, text=CLOSE_GAPS, command=self.close_gaps),
+                 ttk.Button(bar, text=ZOOM_OUT, command=lambda: self.set_zoom(self.zoom / ZOOM_STEP)),
+                 ttk.Button(bar, text=ZOOM_IN, command=lambda: self.set_zoom(self.zoom * ZOOM_STEP))]
+        if self.add_music_available:
+            extra.append(ttk.Button(bar, text=ADD_MUSIC, command=self.ask_music))
+        for button in extra:
+            button.pack(side="left", padx=4)
         # F9/AC-UI-8: the fill state is announced by this widget's text
         self.fill_status = ttk.Label(bar)
         self.fill_status.pack(side="left", padx=12)
@@ -325,7 +364,7 @@ class PreviewWindow:
         self.confirm_button.pack(side="right")
         self.summary = ttk.Label(bar)
         self.summary.pack(side="right", padx=12)
-        self.tab_order.extend([self.regenerate_button, self.confirm_button, cancel])
+        self.tab_order.extend([self.regenerate_button, *extra, self.confirm_button, cancel])
 
     # ---- thumbnails (never blocking the UI thread) ---------------------
     def load_thumbnails(self, indexes):
@@ -473,6 +512,12 @@ class PreviewWindow:
         at_max = duration >= self.max_duration(index) - 1e-9
         for button, blocked in ((card["minus"], at_min), (card["plus"], at_max)):
             button.state(["disabled"] if not self.kept[index] or blocked else ["!disabled"])
+        start = self.shots[index][1] if self.shots[index] is not None else 0.0
+        movable = self.kept[index] and self.shots[index] is not None
+        can_left = movable and start > 1e-9
+        can_right = movable and start < self.latest_start(index) - 1e-9
+        card["left"].state(["!disabled"] if can_left else ["disabled"])
+        card["right"].state(["!disabled"] if can_right else ["disabled"])
         markers = []
         if not self.kept[index]:
             markers.append("(exclu)")
@@ -494,11 +539,17 @@ class PreviewWindow:
         total = sum(d for d, kept in zip(self.durations, self.kept) if kept)
         self.summary.configure(text=f"{count} plan(s) gardé(s) sur {len(self.shots)} — {total:.1f} s")
         self.confirm_button.state(["!disabled"] if count else ["disabled"])
+        hole = self.cuts[-1] - self.cuts[0] - total
+        if hole > HOLE_TOLERANCE:
+            self.fill_status.configure(text=FILL_HOLE.format(hole=hole))
+        elif str(self.fill_status.cget("text")).startswith("Trou"):
+            self.fill_status.configure(text="")
 
     def draw_timeline(self):
         canvas, end = self.timeline, self.cuts[-1]
         canvas.delete("all")
-        scale = (TIMELINE_WIDTH - 2) / end
+        scale = self.timeline_scale()
+        canvas.configure(scrollregion=(0, 0, end * scale + 2, TIMELINE_HEIGHT))
         for beat in self.beat_times:
             x = beat * scale
             canvas.create_line(x, 0, x, 12, fill="#bbbbbb")
@@ -506,12 +557,19 @@ class PreviewWindow:
             a = self.cuts[index]
             b = a + duration
             kept = self.kept[index]
+            if not kept and self.covered(index):
+                continue  # the previous shot is drawn over this slot
             canvas.create_rectangle(a * scale, 20, b * scale, 60,
                                     fill="#9ecbff" if kept else "white",
                                     stipple="" if kept else "gray50", outline="black")
             if duration * scale >= 14:
                 # D16 (MD-12): {n}✓ on kept rectangles, {n}✗ on excluded ones
                 canvas.create_text((a + b) / 2 * scale, 40, text=f"{index + 1}{'✓' if kept else '✗'}")
+        for index in range(len(self.shots)):
+            if not self.kept[index] and not self.covered(index):
+                middle = (self.cuts[index] + self.cuts[index + 1]) / 2 * scale
+                canvas.create_text(middle, 56, text="+", fill="#006400",
+                                   font=("TkDefaultFont", 14, "bold"))
         for cut in self.cuts:
             canvas.create_line(cut * scale, 14, cut * scale, 64, fill="red")
         self.draw_transition_markers(scale)
@@ -608,6 +666,226 @@ class PreviewWindow:
         self.durations[index] = self.clamp_duration(index, self.durations[index] + delta)
         self.refresh_all()
 
+    # ---- move, align, add music ----------------------------------------
+    def latest_start(self, index):
+        """Last start that still leaves the current duration in the source (0.5 s margin)."""
+        video = self.shots[index][0]
+        return max(0.0, self.catalog[video]["duration"] - 0.5 - self.durations[index])
+
+    def slide(self, index, delta):
+        """Moves both ends of the excerpt: same duration, same place on the beat."""
+        if not self.kept[index] or self.shots[index] is None:
+            return
+        if index == self.playing:
+            self.stop_playback()
+        video, start = self.shots[index]
+        moved = max(0.0, min(start + delta, self.latest_start(index)))
+        if moved != start:
+            self.shots[index] = (video, moved)
+            self.load_thumbnails([index])
+        self.refresh_all()
+
+    def close_gaps(self):
+        """Every slot gets a shot exactly as long as the slot: excluded or empty
+        slots are redrawn, shortened shots get their full length back, and the
+        start moves earlier when the source video ends too soon."""
+        self.stop_playback()
+        changed = []
+        for index in range(len(self.shots)):
+            slot = self.cut_duration(index)
+            if not self.kept[index] and self.covered(index):
+                continue
+            if self.kept[index] and self.covered_slots(index) > 0:
+                continue  # an extended shot keeps its length
+            if not self.kept[index] or self.shots[index] is None:
+                self.shots[index] = self.draw_between(index)
+                self.drawn[index] = self.shots[index][1]
+                self.directions[index] = DIRECTION_AFTER
+                self.kept[index] = True
+                changed.append(index)
+            video, start = self.shots[index]
+            source = self.catalog[video]["duration"] - 0.5
+            self.durations[index] = max(MIN_DURATION, min(slot, source))
+            aligned = max(0.0, min(start, source - self.durations[index]))
+            if aligned != start:
+                self.shots[index] = (video, aligned)
+                self.drawn[index] = aligned
+                changed.append(index)
+        if changed:
+            self.load_thumbnails(sorted(set(changed)))
+        self.refresh_all()
+
+    def ask_music(self):
+        """Closes the window asking for one more song: the result is its path."""
+        if not messagebox.askokcancel(ADD_MUSIC, ADD_MUSIC_WARNING, parent=self.root):
+            return
+        path = filedialog.askopenfilename(
+            parent=self.root, title=ADD_MUSIC,
+            filetypes=[("Audio", "*.mp3 *.wav *.flac *.m4a *.ogg"), ("Tous", "*.*")])
+        if path:
+            self.result = path
+            self.close()
+
+    # ---- holes, neighbours and block moves --------------------------------
+    def previous_kept(self, index):
+        return next((j for j in range(index - 1, -1, -1) if self.kept[j]), None)
+
+    def span(self, first, last):
+        """Duration of the slots first..last on the beat grid."""
+        return sum(self.cut_duration(i) for i in range(first, last + 1))
+
+    def covered(self, index):
+        """True when an excluded slot is fully covered by the previous kept shot."""
+        j = self.previous_kept(index)
+        return j is not None and self.durations[j] >= self.span(j, index) - 1e-6
+
+    def covered_slots(self, index):
+        """Number of following excluded slots covered by this shot."""
+        count, following = 0, index + 1
+        while (following < len(self.shots) and not self.kept[following]
+               and self.durations[index] >= self.span(index, following) - 1e-6):
+            count, following = count + 1, following + 1
+        return count
+
+    def absorb(self, index):
+        """Drops a slot: the previous kept shot is lengthened over it. Returns
+        False when there is no previous shot or its video is too short."""
+        j = self.previous_kept(index)
+        if j is None or self.shots[j] is None:
+            return False
+        video, start = self.shots[j]
+        needed = max(self.durations[j], self.span(j, index))
+        source = self.catalog[video]["duration"] - 0.5
+        if needed > source:
+            return False
+        self.kept[index] = False
+        self.durations[j] = needed
+        aligned = max(0.0, min(start, source - needed))
+        if aligned != start:
+            self.shots[j] = (video, aligned)
+            self.drawn[j] = aligned
+            self.load_thumbnails([j])
+        return True
+
+    def release(self, index):
+        """Gives a slot back: shortens the previous shot that covered it."""
+        j = self.previous_kept(index)
+        if j is not None and not self.kept[index] and self.durations[j] > self.span(j, index - 1):
+            self.durations[j] = self.span(j, index - 1)
+
+    def draw_between(self, index):
+        """Picks an excerpt filmed between the neighbouring kept shots, so that
+        the chronology holds, and never one already refused for this slot."""
+        need = self.cut_duration(index)
+        starts, total = [], 0.0
+        for item in self.catalog:
+            starts.append(total)
+            total += item["duration"]
+        low, high = 0.0, total
+        j = self.previous_kept(index)
+        if j is not None and self.shots[j] is not None:
+            low = starts[self.shots[j][0]] + self.shots[j][1] + self.durations[j]
+        k = next((k for k in range(index + 1, len(self.shots)) if self.kept[k]), None)
+        if k is not None and self.shots[k] is not None:
+            high = starts[self.shots[k][0]] + self.shots[k][1]
+
+        def usable(video, t):
+            return (low <= starts[video] + t and starts[video] + t + need <= high
+                    and t + need < self.catalog[video]["duration"] - 0.5
+                    and (video, t) not in self.rejected[index])
+
+        found = [(v, t) for v, item in enumerate(self.catalog)
+                 for t in item["action"] if usable(v, t)]
+        if not found:  # no action moment there: any excerpt of the same interval
+            for _ in range(50):
+                position = random.uniform(low, max(low, high - need))
+                v = max(i for i, d in enumerate(starts) if d <= position)
+                if usable(v, position - starts[v]):
+                    found = [(v, position - starts[v])]
+                    break
+        if found:
+            return random.choice(found)
+        return self._slot_shot(self.reroll(self.shots, index))  # no room between them
+
+    def fill_hole(self, index):
+        """The « + » of the timeline: puts an excerpt in this hole."""
+        self.stop_playback()
+        self.release(index)
+        self.shots[index] = self.draw_between(index)
+        self.drawn[index] = self.shots[index][1]
+        self.directions[index] = DIRECTION_AFTER
+        self.kept[index] = True
+        self.exclusions[index] = 0
+        self.durations[index] = self.cut_duration(index)
+        self.load_thumbnails([index])
+        self.refresh_all()
+
+    def move_block(self, source, target):
+        """Swaps two blocks (a block dropped on a hole moves there). The cuts
+        stay on the beat: each excerpt takes the length of its new slot."""
+        self.stop_playback()
+        for index in (source, target):
+            self.release(index)
+        for values in (self.shots, self.drawn, self.kept):
+            values[source], values[target] = values[target], values[source]
+        changed = []
+        for index in (source, target):
+            self.durations[index] = self.cut_duration(index)
+            self.directions[index] = DIRECTION_AFTER
+            if self.shots[index] is not None:
+                video, start = self.shots[index]
+                limit = self.catalog[video]["duration"] - 0.5
+                self.durations[index] = max(MIN_DURATION, min(self.durations[index], limit))
+                start = max(0.0, min(start, limit - self.durations[index]))
+                self.shots[index], self.drawn[index] = (video, start), start
+                changed.append(index)
+        self.load_thumbnails(changed)
+        self.refresh_all()
+
+    # ---- timeline mouse and zoom ------------------------------------------
+    def timeline_scale(self):
+        """Pixels per second: the whole song fills the window at zoom 1."""
+        width = self.timeline.winfo_width()
+        if not isinstance(width, int) or width <= 1:
+            width = TIMELINE_WIDTH  # not displayed yet
+        return (width - 2) / self.cuts[-1] * self.zoom
+
+    def slot_at(self, x):
+        seconds = self.timeline.canvasx(x) / self.timeline_scale()
+        return next((i for i in range(len(self.shots))
+                     if self.cuts[i] <= seconds < self.cuts[i + 1]), None)
+
+    def on_press(self, event):
+        self.drag = self.slot_at(event.x)
+
+    def on_release(self, event):
+        source, target = self.drag, self.slot_at(event.x)
+        self.drag = None
+        if source is None or target is None:
+            return
+        if source != target:
+            if self.kept[source]:
+                self.move_block(source, target)
+        elif not self.kept[source] and not self.covered(source):
+            self.fill_hole(source)
+        else:  # a click on a block shows its card in the list
+            self.scroll_canvas.yview_moveto(
+                self.cards[source]["frame"].winfo_y() / max(1, self.list_frame.winfo_height()))
+
+    def set_zoom(self, zoom):
+        left = self.timeline.xview()[0]
+        self.zoom = max(1.0, min(ZOOM_MAX, zoom))
+        self.draw_timeline()
+        self.timeline.xview_moveto(left)
+
+    def on_zoom_wheel(self, event):
+        self.set_zoom(self.zoom * ZOOM_STEP if event.delta > 0 else self.zoom / ZOOM_STEP)
+        return "break"  # the list must not scroll as well
+
+    def scroll_timeline(self, event):
+        self.timeline.xview_scroll(-1 if event.delta > 0 else 1, "units")
+        return "break"
+
     # ---- actions ------------------------------------------------------
     def keep(self, index):
         if index == self.playing:  # any state change on the playing card stops playback
@@ -620,6 +898,8 @@ class PreviewWindow:
             # D19: « Garder » après « Exclure » restores the drawn start and the Après direction
             video, _ = self.shots[index]
             self.shots[index] = (video, self.drawn[index])
+        self.release(index)
+        self.exclusions[index] = 0
         self.kept[index] = True
         self.durations[index] = self.cut_duration(index)  # Garder resets the override (D2)
         self.directions[index] = DIRECTION_AFTER
@@ -628,6 +908,13 @@ class PreviewWindow:
     def exclude(self, index):
         if index == self.playing:
             self.stop_playback()
+        self.exclusions[index] += 1
+        if self.shots[index] is not None:
+            self.rejected[index].add(self.shots[index])
+        if self.exclusions[index] >= MAX_EXCLUSIONS and self.absorb(index):
+            self.refresh_all()
+            self.fill_status.configure(text=ABSORBED)
+            return
         self.kept[index] = False
         self.fill_excluded()  # F9: an explicit in-session Exclure triggers the auto-fill
         self.refresh_all()
@@ -708,6 +995,8 @@ class PreviewWindow:
         self.drawn = [slot[1] for slot in self.shots]
         self.directions = [DIRECTION_AFTER] * len(self.shots)  # D19: régénérer resets to Après
         self.kept = [True] * len(self.shots)
+        self.exclusions = [0] * len(self.shots)
+        self.rejected = [set() for _ in self.shots]
         self.durations = [self.cut_duration(i) for i in range(len(self.shots))]  # overrides reset
         self.load_thumbnails(range(len(self.shots)))
         self.refresh_all()
@@ -745,7 +1034,7 @@ class PreviewWindow:
 
 
 def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerate, ffmpeg,
-                 ffplay=None, initial=None, transitions=None):
+                 ffplay=None, initial=None, transitions=None, add_music=False):
     """Opens the preview window and blocks until Confirm or Cancel.
 
     Args:
@@ -770,14 +1059,20 @@ def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerat
     Returns:
         A list aligned with the shots, with (video index, start, duration)
         for each kept shot and None for each excluded shot (D4), or None
-        when cancelled (or the window was closed).
+        when cancelled (or the window was closed). With add_music=True, the
+        path (str) of a song to append may be returned instead.
     """
     thumb_dir = tempfile.mkdtemp(prefix="montage_beat_preview_")
     try:
         root = tk.Tk()
+        try:
+            root.state("zoomed")  # full screen, title bar kept (Windows)
+        except tk.TclError:
+            root.attributes("-zoomed", True)
         window = PreviewWindow(root, catalog, cuts, beat_times, music_path, shots,
                                reroll, regenerate, ffmpeg=ffmpeg, thumb_dir=thumb_dir,
-                               ffplay=ffplay, initial=initial, transitions=transitions)
+                               ffplay=ffplay, initial=initial, transitions=transitions,
+                               add_music=add_music)
         try:
             root.mainloop()
         finally:
