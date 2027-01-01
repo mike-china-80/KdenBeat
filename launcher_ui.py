@@ -3,8 +3,11 @@
 Uses tkinter (standard library), loaded lazily by `auto_beat.py` so that
 `import auto_beat` never imports tkinter. Nothing is written and no pipeline
 action runs before « Lancer »; « Annuler », Escape or closing the window return
-None. Every state (L0–L10) and every disabled reason (C-R1..C-R8) is conveyed by
-French text, never by color alone (spec v1.2.0 D13).
+None. Every state (L0–L13) and every disabled reason (C-R1..C-R8) is conveyed by
+French text, never by color alone (spec v1.3.0 D13). On a present, valid
+resume file, C-R1/C-R4 no longer block « Lancer »: the folder is derived and
+the music restored from the project, and both entries are pre-filled read-only
+with « repris du projet » in their group captions (MD-11, F7).
 """
 from __future__ import annotations
 
@@ -13,6 +16,8 @@ import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from tkinter import filedialog, ttk
+
+import project_io
 
 WINDOW_TITLE = "Lancer un montage"
 FOLDER_GROUP = "Dossier des vidéos"
@@ -25,6 +30,7 @@ RANDOM, SEED = "Aléatoire", "Graine"
 SEED_LABEL = "Graine"
 PREVIEW_LABEL = "Aperçu avant écriture"
 LAUNCH, CANCEL = "Lancer", "Annuler"
+RESUME_NOTE = "repris du projet"  # appended to the folder/music captions on a valid resume (MD-11)
 
 RANDOM_MODE, SEED_MODE = "random", "seed"
 POLL_MS = 50  # UI-thread polling interval for the folder-check job
@@ -36,7 +42,7 @@ AUDIO_EXTENSIONS = frozenset(
     {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac", ".wma"})
 PROJECT_SUFFIX = ".kdenlive"
 
-# Status wordings of the window, L0–L10 (shown as text in the status label).
+# Status wordings of the window, L0–L13 (shown as text in the status label).
 L0 = "Prêt — remplissez les champs, puis « Lancer »."
 L1 = "Vérification du dossier en cours…"
 L2 = "Dossier introuvable."
@@ -48,7 +54,10 @@ L7 = "Prêt à lancer."
 L8 = "Lancement…"
 L9 = "Annulé."
 L10 = "Choisissez d'abord un dossier de vidéos."
-STATES = (L0, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10)
+L11 = "Dossier dérivé du projet absent ou illisible."
+L12 = "Aucune vidéo utilisable dans le dossier dérivé du projet."
+L13 = "Aucune correspondance de catalogue pour ce projet (les avertissements de correspondance par nom de fichier seul sont affichés en texte)."
+STATES = (L0, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, L11, L12, L13)
 
 # Disabled-reasons of « Lancer », C-R1..C-R8 (shown as text next to the button).
 C_R1 = "C-R1 — choisissez un dossier de vidéos."
@@ -97,8 +106,45 @@ def parse_seed(text):
         return None
 
 
+def load_resume(resume):
+    """ProjectState of a present, valid resume file, or None.
+
+    A resume text that is empty, not a file, or not a readable Kdenlive
+    project (E9) yields None; the caller turns that into C-R6.
+    """
+    if not resume or not os.path.isfile(resume):
+        return None
+    try:
+        return project_io.load_project(resume)
+    except project_io.ProjectLoadError:
+        return None
+
+
+def catalog_note(folder, state):
+    """L13 text when no video of the resumed project matches the derived folder.
+
+    A project video counts as matched when its basename is present in the
+    folder; the basename-only fallback warning of the catalog (SEC-7) is
+    surfaced as this text (L13), never by color alone.
+    """
+    if state is None or not folder or not os.path.isdir(folder):
+        return ""
+    names = set(os.listdir(folder))
+    for video in state.videos:
+        base = os.path.basename(str(video).replace("\\", "/"))
+        if base in names:
+            return ""
+    return L13
+
+
 def launch_blocker(folder, folder_status, music, resume, seed_mode, seed_text):
     """First disabled-reason (C-R*) blocking « Lancer », or None when launchable.
+
+    MD-11: on a present, valid resume file, C-R1 and C-R4 no longer block —
+    the folder is derived (SEC-6) and the music restored from the project —
+    and the folder-status checks apply to the derived folder; clearing the
+    resume re-engages C-R1/C-R4. C-R6 is unchanged: a resume text that is not
+    a valid project file.
 
     Args:
         folder: footage folder text (empty when not chosen).
@@ -108,30 +154,44 @@ def launch_blocker(folder, folder_status, music, resume, seed_mode, seed_text):
         seed_mode: RANDOM_MODE or SEED_MODE.
         seed_text: raw text of the seed entry (only read in SEED_MODE).
     """
-    if not folder:
-        return C_R1
-    if folder_status == "checking":
-        return C_R8
-    if folder_status == "missing":
-        return C_R2
-    if folder_status != "ok":
-        return C_R3
-    if not music:
-        return C_R4
-    if not music_exists(folder, music):
-        return C_R5
-    if resume and not os.path.isfile(resume):
-        return C_R6
+    state = load_resume(resume)
+    if state is None:
+        if not folder:
+            return C_R1
+        if folder_status == "checking":
+            return C_R8
+        if folder_status == "missing":
+            return C_R2
+        if folder_status != "ok":
+            return C_R3
+        if not music:
+            return C_R4
+        if not music_exists(folder, music):
+            return C_R5
+        if resume:
+            return C_R6
+    else:
+        # Valid resume: the derived folder replaces the typed one (L11/L12).
+        if folder_status == "checking":
+            return C_R8
+        if folder_status == "missing":
+            return C_R2
+        if folder_status == "empty":
+            return C_R3
     if seed_mode == SEED_MODE and parse_seed(seed_text) is None:
         return C_R7
     return None
 
 
-def state_for(blocker, launching=False):
-    """Status wording (L*) for a disabled-reason: L8 while launching, else L1–L7/L10."""
+def state_for(blocker, launching=False, resume=False):
+    """Status wording (L*) for a disabled-reason: L8 while launching, else L1–L13.
+
+    With resume=True (a valid resume file is present), the derived-folder
+    triggers map to L11/L12 instead of L2/L3 (D13).
+    """
     if launching:
         return L8
-    return {
+    mapping = {
         None: L7,
         C_R1: L10,
         C_R2: L2,
@@ -141,14 +201,22 @@ def state_for(blocker, launching=False):
         C_R6: L5,
         C_R7: L6,
         C_R8: L1,
-    }[blocker]
+    }
+    if resume:
+        mapping = dict(mapping, **{C_R2: L11, C_R3: L12})
+    return mapping[blocker]
 
 
 @dataclass
 class LauncherConfig:
-    """Parameters chosen in the launcher and returned by show_launcher on « Lancer »."""
-    folder: str            # footage folder
-    music: str             # music file (full path or name inside folder)
+    """Parameters chosen in the launcher and returned by show_launcher on « Lancer ».
+
+    With a valid resume, folder and music are None: no path is entered — the
+    pipeline derives the folder (SEC-6) and restores the music from the
+    project (D12), through the resume-first prologue (MD-11).
+    """
+    folder: str | None     # footage folder, or None when resumed from the project
+    music: str | None      # music file, or None when resumed from the project
     resume: str | None     # existing .kdenlive project to resume, or None
     seed: int | None       # integer seed, or None for a random draw
     preview: bool          # open the preview window before writing
@@ -168,6 +236,7 @@ class LauncherWindow:
         self.result = None
         self._closed = False
         self._launching = False
+        self._resume_state = None  # ProjectState of a valid resume, or None
         self.folder_status = "unchecked"  # unchecked | checking | missing | empty | ok
         self._check_future = None
         self._check_after = None
@@ -186,8 +255,8 @@ class LauncherWindow:
         self.preview_var = tk.BooleanVar(value=defaults.preview)
         self.tab_order = []  # focusable widgets, in authored Tab order (12 slots)
         self.build_form()
-        self.refresh()
-        if self.folder_var.get():
+        self.apply_resume()
+        if self._resume_state is None and self.folder_var.get():
             self.schedule_check()
 
     # ---- construction -------------------------------------------------
@@ -195,27 +264,27 @@ class LauncherWindow:
         form = ttk.Frame(self.root, padding=8)
         form.pack(side="top", fill="both", expand=True, padx=6, pady=6)
 
-        folder_group = ttk.LabelFrame(form, text=FOLDER_GROUP, relief="groove", padding=6)
-        folder_group.pack(fill="x", pady=4)
-        self.folder_entry = ttk.Entry(folder_group, textvariable=self.folder_var, width=48)
+        self.folder_group = ttk.LabelFrame(form, text=FOLDER_GROUP, relief="groove", padding=6)
+        self.folder_group.pack(fill="x", pady=4)
+        self.folder_entry = ttk.Entry(self.folder_group, textvariable=self.folder_var, width=48)
         self.folder_entry.pack(side="left", fill="x", expand=True)
         self.folder_entry.bind("<KeyRelease>", lambda _event: self.schedule_check())
-        self.folder_browse = ttk.Button(folder_group, text=BROWSE, command=self.browse_folder)
+        self.folder_browse = ttk.Button(self.folder_group, text=BROWSE, command=self.browse_folder)
         self.folder_browse.pack(side="left", padx=4)
 
-        music_group = ttk.LabelFrame(form, text=MUSIC_GROUP, relief="groove", padding=6)
-        music_group.pack(fill="x", pady=4)
-        self.music_entry = ttk.Entry(music_group, textvariable=self.music_var, width=48)
+        self.music_group = ttk.LabelFrame(form, text=MUSIC_GROUP, relief="groove", padding=6)
+        self.music_group.pack(fill="x", pady=4)
+        self.music_entry = ttk.Entry(self.music_group, textvariable=self.music_var, width=48)
         self.music_entry.pack(side="left", fill="x", expand=True)
         self.music_entry.bind("<KeyRelease>", lambda _event: self.refresh())
-        self.music_browse = ttk.Button(music_group, text=BROWSE, command=self.browse_music)
+        self.music_browse = ttk.Button(self.music_group, text=BROWSE, command=self.browse_music)
         self.music_browse.pack(side="left", padx=4)
 
         resume_group = ttk.LabelFrame(form, text=RESUME_GROUP, relief="groove", padding=6)
         resume_group.pack(fill="x", pady=4)
         self.resume_entry = ttk.Entry(resume_group, textvariable=self.resume_var, width=48)
         self.resume_entry.pack(side="left", fill="x", expand=True)
-        self.resume_entry.bind("<KeyRelease>", lambda _event: self.refresh())
+        self.resume_entry.bind("<KeyRelease>", lambda _event: self.apply_resume())
         self.resume_browse = ttk.Button(resume_group, text=BROWSE, command=self.browse_resume)
         self.resume_browse.pack(side="left", padx=4)
 
@@ -282,6 +351,38 @@ class LauncherWindow:
             self.resume_var.set(path)
             self.refresh()
 
+    # ---- resume pre-fill (MD-11, D13) --------------------------------------
+    def apply_resume(self):
+        """Applies the resume field: on a present, valid project, pre-fill folder/music.
+
+        The folder is derived (project_io.default_folder, SEC-6) and the music
+        restored from chain_music (D12); both entries become read-only and the
+        group captions gain « repris du projet ». Clearing the resume (or an
+        invalid project, C-R6) makes the entries editable again and re-engages
+        C-R1/C-R4.
+        """
+        resume = self.resume_var.get().strip()
+        state = load_resume(resume) if resume else None
+        self._resume_state = state
+        if state is not None:
+            try:
+                folder = project_io.default_folder(state)
+            except project_io.ProjectLoadError:
+                folder = ""  # L11: the derived folder is missing or unreadable
+            self.folder_var.set(folder)
+            self.music_var.set(state.music_path)
+            self.folder_entry.state(["readonly"])
+            self.music_entry.state(["readonly"])
+            self.folder_group.configure(text=f"{FOLDER_GROUP} — {RESUME_NOTE}")
+            self.music_group.configure(text=f"{MUSIC_GROUP} — {RESUME_NOTE}")
+            self.schedule_check()  # folder_status now classifies the derived folder
+        else:
+            self.folder_entry.state(["!readonly"])
+            self.music_entry.state(["!readonly"])
+            self.folder_group.configure(text=FOLDER_GROUP)
+            self.music_group.configure(text=MUSIC_GROUP)
+        self.refresh()
+
     # ---- folder check (never blocking the UI thread) ---------------------
     def schedule_check(self):
         """Submits the folder classification to the pool; the UI thread only polls."""
@@ -309,7 +410,12 @@ class LauncherWindow:
     def refresh(self):
         """Recomputes the status wording (L*), the disabled-reason (C-R*) and the controls."""
         blocker = self.current_blocker()
-        self.status.configure(text=state_for(blocker, self._launching))
+        resume_active = self._resume_state is not None
+        note = catalog_note(self.folder_var.get(), self._resume_state) if resume_active else ""
+        if blocker is None and note:
+            self.status.configure(text=note)  # L13 surfaced as text
+        else:
+            self.status.configure(text=state_for(blocker, self._launching, resume=resume_active))
         self.reason.configure(text=blocker or "")
         if blocker is None and not self._closed:
             self.launch_button.state(["!disabled"])
@@ -327,9 +433,15 @@ class LauncherWindow:
             return
         self._launching = True
         resume = self.resume_var.get().strip()
+        if load_resume(resume) is not None:
+            # MD-11: no path entered — folder=None reaches the resume-first
+            # prologue (derivation SEC-6); the music is restored from chain_music.
+            folder, music = None, None
+        else:
+            folder, music = self.folder_var.get().strip(), self.music_var.get().strip()
         self.result = LauncherConfig(
-            folder=self.folder_var.get().strip(),
-            music=self.music_var.get().strip(),
+            folder=folder,
+            music=music,
             resume=resume or None,
             seed=(parse_seed(self.seed_var.get())
                   if self.seed_mode_var.get() == SEED_MODE else None),
