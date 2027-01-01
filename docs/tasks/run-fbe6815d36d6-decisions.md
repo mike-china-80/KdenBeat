@@ -64,3 +64,8 @@
   Answer: REJECT: B-1 (SEC-3, 2 unwhitelisted ffmpeg -i in preview_ui.py), B-2 (SEC-5 relative -o traversal), B-3 (no measured test evidence on ddb12e4); AC-17/18/19 pass statically, AC-21 fail; 168-item static census matches notes but unexecuted
 - Question: Independent security review of the resumed-project parser, ffmpeg call sites, path handling and dependencies (delegated to itso subagent itso_review)
   Answer: BLOCKED (dev): F-01/F-02 unwhitelisted ffmpeg -i in preview_ui.py, F-03 whitelist misplaced after -i in playback_command (ffplay input effectively unwhitelisted), F-04 SEC-5 output escape; SEC-1/2/4 compliant; reservation R-01 CVE-2026-37555 High in bundled libsndfile via soundfile==0.14.0, no fixed release yet
+
+## Reservation accepted by the console: review
+
+Accepted in dev with reservations after 2 returns:
+Review of task/v1.1.3 @ ddb12e4 (phase dev): all six increments P1-P6 implemented per plan, but ok=false on three blocking findings — B-1: SEC-3/AC-21 violated at 3 of 5 ffmpeg/ffplay -i sites in preview_ui.py (extract_thumbnail and write_excerpt lack -protocol_whitelist; playback_command places it after -i), with the whitelist regression test covering only auto_beat.py; B-2: SEC-5 violated by output_path_for letting a relative -o with '..' escape the video folder; B-3: no measured pytest run exists on the reviewed commit (implement declared a red suite with no output). Tester verdict REJECT, ITSO verdict BLOCKED (dev); CVE-2026-37555/libsndfile recorded as an escalated reservation. Review record appended to docs/tasks/run-fbe6815d36d6-decisions.md but the commit failed: the approval callback denies all mutating git commands in this environment, so the record is uncommitted on task/v1.1.3.
