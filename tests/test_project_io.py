@@ -100,6 +100,56 @@ def test_round_trip_with_dissolve_mixes(tmp_path):
     assert shots[1][0] == 0 and close(shots[1][1], 1.0) and len(shots[1]) == 2
 
 
+# ---- P4-resume-roundtrip: BEFORE-extended 3-tuples survive resume (AC-31/AC-33, MD-20) ----
+
+def test_round_trip_before_extended_triplet(tmp_path):
+    # Mirror of the preview confirm() after a BEFORE extension: (0, 1.5, 2.5), end fixed at 4.0 s
+    cuts = [0.0, 2.0, 5.0]
+    out, catalog, _ = write_sample(tmp_path, [(0, 1.5, 2.5), None], cuts=cuts, audio=5.0)
+    before = open(out, "rb").read()
+    _, shots = load_shots(out, catalog, cuts)
+    assert len(shots) == 2
+    assert shots[0][0] == 0
+    assert len(shots[0]) == 3  # still a D4 3-tuple override, not a legacy 2-tuple
+    close(shots[0][1], 1.5)  # start moved back, within one frame
+    close(shots[0][2], 2.5)  # duration grown, within one frame
+    close(shots[0][1] + shots[0][2], 4.0)  # BEFORE invariant: end fixed (MD-20)
+    assert shots[1] is None  # the excluded slot stays empty
+    assert open(out, "rb").read() == before  # read-only: source byte-identical
+
+
+def test_round_trip_before_extended_clamped_at_zero(tmp_path):
+    # BEFORE clamp at début == 0: the partial step is absorbed into the duration
+    cuts = [0.0, 2.0, 5.0]
+    out, catalog, _ = write_sample(tmp_path, [(0, 0.0, 2.3), None], cuts=cuts, audio=5.0)
+    before = open(out, "rb").read()
+    _, shots = load_shots(out, catalog, cuts)
+    assert shots[0][0] == 0 and close(shots[0][1], 0.0) and len(shots[0]) == 3
+    close(shots[0][2], 2.3)
+    assert shots[1] is None
+    assert open(out, "rb").read() == before
+
+
+def test_round_trip_before_triplet_with_negative_start_clamps_to_zero(tmp_path):
+    # AC-33: write_project clamps début >= 0 for a BEFORE-extended triplet
+    cuts = [0.0, 2.0, 5.0]
+    out, catalog, _ = write_sample(tmp_path, [(0, -0.5, 2.5), None], cuts=cuts, audio=5.0)
+    _, shots = load_shots(out, catalog, cuts)
+    assert shots[0][0] == 0 and close(shots[0][1], 0.0) and len(shots[0]) == 3
+    close(shots[0][2], 2.5)
+    assert shots[1] is None
+
+
+def test_round_trip_before_extension_never_overlaps_a_kept_slot(tmp_path):
+    # AC-33: an override never crosses a kept shot, it is capped at its own slot
+    cuts = [0.0, 2.0, 5.0]
+    out, catalog, _ = write_sample(tmp_path, [(0, 0.5, 2.5), (1, 2.0)], cuts=cuts, audio=5.0)
+    _, shots = load_shots(out, catalog, cuts)
+    assert shots[0][0] == 0 and close(shots[0][1], 0.5)
+    assert len(shots[0]) == 2  # capped at the 2.0 s slot: legacy 2-tuple, no overlap
+    assert shots[1][0] == 1 and close(shots[1][1], 2.0)
+
+
 # ---- Rejections: malformed / foreign / hostile documents (E9, SEC-1..4) ----
 
 def test_missing_file_raises():
