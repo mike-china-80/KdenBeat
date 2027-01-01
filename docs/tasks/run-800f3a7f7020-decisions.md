@@ -32,3 +32,5 @@
   Answer: Rule 10 (Q1): cap min(slot_max, source_max) kept; longer via BEFORE headroom only; reservation reopens if the operator wants crossing kept slots.
 - Question: Confirm version v1.4.0?
   Answer: Rule 10 (Q10): v1.4.0 (semver minor for a visible feature). Confirmé et livré par P5-docs-version (v1.4.0), la réservation Q10 est close.
+
+- **Full-suite gate.** the full suite is red on the integrated branch (shard 1, shard 2, shard 3, shard 4). Phase dev.
