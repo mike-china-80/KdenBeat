@@ -27,8 +27,13 @@ CUTS = [0.0, 2.0, 5.0]
 SHOTS = [(0, 0.0), (1, 2.0)]
 
 
-def make_window(tmp_path, ffplay="ffplay", ffmpeg="ffmpeg", shots=None, cuts=None, initial=None):
-    """Builds a PreviewWindow with tkinter/ttk and the thread pool mocked out."""
+def make_window(tmp_path, ffplay="ffplay", ffmpeg="ffmpeg", shots=None, cuts=None, initial=None,
+                transitions=None, regenerate=None):
+    """Builds a PreviewWindow with tkinter/ttk and the thread pool mocked out.
+
+    The default `regenerate` stub honours the frozen D15 signature
+    (current=None, mode="all"); every call is recorded in window.regenerate_calls.
+    """
     ttk_mock = mock.MagicMock()
     ttk_mock.Button.side_effect = lambda *a, **k: mock.MagicMock(name=f"button:{k.get('text')}")
     ttk_mock.Label.side_effect = lambda *a, **k: mock.MagicMock(name="label")  # one mock per call
@@ -36,17 +41,30 @@ def make_window(tmp_path, ffplay="ffplay", ffmpeg="ffmpeg", shots=None, cuts=Non
     root.after.side_effect = lambda ms, cb: f"after:{ms}"
     pool = mock.MagicMock()
     pool.submit.side_effect = lambda fn, *a: mock.MagicMock(name="future", done=lambda: False)
+    calls = []
+
+    def recording_regenerate(current=None, mode="all"):
+        calls.append({"current": current, "mode": mode})
+        if regenerate is not None:
+            return regenerate(current, mode)
+        if mode == "fill":
+            return list(current) if current is not None else [(0, 0.0), (1, 2.0)]
+        return [(0, 0.0), (1, 2.0)]
+
     with mock.patch.object(preview_ui, "tk") as tk_mock, \
          mock.patch.object(preview_ui, "ttk", ttk_mock), \
          mock.patch.object(preview_ui, "ThreadPoolExecutor", return_value=pool):
         window = preview_ui.PreviewWindow(
             root, CATALOG, cuts or CUTS, [0.0, 2.5], "music.mp3", shots or list(SHOTS),
             reroll=lambda current, i: (1, 3.0),
-            regenerate=lambda: [(0, 0.0), (1, 2.0)],
-            ffmpeg=ffmpeg, thumb_dir=str(tmp_path), ffplay=ffplay, initial=initial)
+            regenerate=recording_regenerate,
+            ffmpeg=ffmpeg, thumb_dir=str(tmp_path), ffplay=ffplay, initial=initial,
+            transitions=transitions)
     window.pool = pool
     window.root = root
     window.mock_ttk = ttk_mock
+    window.mock_tk = tk_mock
+    window.regenerate_calls = calls
     return window, root, pool
 
 
@@ -166,6 +184,8 @@ def test_playback_command_shape():
     # the crafted filename stays the -i value, not an option
     assert cmd[cmd.index("-i") + 1] == "/footage/-evil.MP4"
     assert cmd[cmd.index("-protocol_whitelist") + 1] == "file,pipe"
+    # SEC-3 (B-1): the whitelist immediately precedes -i
+    assert cmd[cmd.index("-i") - 2:cmd.index("-i")] == ["-protocol_whitelist", "file,pipe"]
     assert isinstance(cmd, list)
 
 
@@ -177,7 +197,7 @@ def test_toggle_play_uses_ffplay_list_argv_no_shell(tmp_path):
         args, kwargs = popen.call_args
         assert isinstance(args[0], list)
         assert args[0] == ["ffplay", "-autoexit", "-ss", "0.000", "-t", "2.000",
-                            "-i", "/footage/clip_a.MP4", "-protocol_whitelist", "file,pipe"]
+                            "-protocol_whitelist", "file,pipe", "-i", "/footage/clip_a.MP4"]
         assert not kwargs.get("shell", False)
     assert window.playing == 0
     window.cards[0]["play"].configure.assert_called_with(text="Arrêter")
@@ -245,7 +265,9 @@ def test_replace_and_regenerate_all_stop_playback(tmp_path):
     assert window.playing is None
     window.players[1] = process
     window.playing = 1
-    window.regenerate_all()
+    window.regenerate_all()  # first click: confirm mode only
+    assert window._confirming is True
+    window.regenerate_all()  # second click within 5 s: executes
     process.terminate.assert_called()
     assert window.playing is None
 
@@ -428,6 +450,7 @@ def test_regenerate_all_resets_all_overrides(tmp_path):
     window, _, _ = make_window(tmp_path)
     window.shrink(0)
     window.shrink(1)
+    window.regenerate_all()  # confirm mode: first click arms, second executes
     window.regenerate_all()
     assert window.durations == [2.0, 3.0]
 
@@ -569,3 +592,228 @@ def test_initial_kwarg_threads_through_show_preview_to_window():
 def test_initial_state_must_align_with_shots(tmp_path):
     with pytest.raises(ValueError, match="one entry per shot"):
         make_window(tmp_path, shots=list(SHOTS), initial=[(0, 0.0)])
+
+
+# ---- P5-1: keep-all default, fill never fires on open (D15, AC-UX-fill) ----
+
+def test_fresh_preview_opens_all_kept_and_fill_never_fires_on_open(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    assert window.kept == [True, True]        # D15: every shot kept by default
+    assert window.regenerate_calls == []      # AC-UX-fill: 0 regenerate calls on open
+
+
+def test_resumed_preview_opens_verbatim_and_fill_never_fires_on_open(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=list(RESUMED), cuts=CUTS3)
+    assert window.kept == [True, False, True]  # restored state, verbatim
+    assert window.regenerate_calls == []       # AC-UX-fill
+
+
+# ---- P5-2/P5-4: auto-fill draws only the excluded slots, exact state strings ----
+
+def test_exclude_triggers_fill_that_draws_only_the_excluded_slot(tmp_path):
+    def regen(current=None, mode="all"):
+        if mode == "fill":
+            assert current == [None, (1, 2.0)]   # only the excluded slot is None
+            return [(0, 0.5), (1, 2.0)]           # the hole is filled with a new draw
+        return [(0, 0.0), (1, 2.0)]
+
+    window, _, _ = make_window(tmp_path, regenerate=regen)
+    window.shrink(1)          # kept override on slot 1: 3.0 -> 2.5 s
+    window.exclude(0)         # in-session Exclure -> auto-fill (F9)
+    assert [c["mode"] for c in window.regenerate_calls] == ["fill"]
+    assert window.kept == [True, True]
+    assert window.shots[0] == (0, 0.5)   # newly filled slot
+    assert window.durations[0] == 2.0    # fresh draw: back to the cut interval
+    assert window.durations[1] == 2.5    # kept override untouched (D4)
+    text = window.fill_status.configure.call_args.kwargs["text"]
+    assert text == "Trou restant : 0.5 s — ajoutez des rushs ou gardez des plans plus longs."
+
+
+def test_fill_completed_reports_exact_string(tmp_path):
+    def regen(current=None, mode="all"):
+        if mode == "fill":
+            return [(0, 0.5), (1, 2.0)]  # fills the hole: coverage reaches the song
+        return [(0, 0.0), (1, 2.0)]
+
+    window, _, _ = make_window(tmp_path, regenerate=regen)
+    window.exclude(0)
+    assert window.kept == [True, True]
+    text = window.fill_status.configure.call_args.kwargs["text"]
+    assert text == "Complété : +1 plan(s) — la sélection couvre toute la chanson (5.0 s)."
+
+
+# ---- P5-3: newly filled shots are excludable, re-excluding re-enters the fill ----
+
+def test_newly_filled_shots_are_excludable_and_reexclude_reenters_fill(tmp_path):
+    draws = iter([[(0, 0.5), (1, 2.0)], [(1, 1.0), (1, 2.0)]])
+
+    def regen(current=None, mode="all"):
+        if mode == "fill":
+            return next(draws)
+        return [(0, 0.0), (1, 2.0)]
+
+    window, _, _ = make_window(tmp_path, regenerate=regen)
+    window.exclude(0)
+    assert window.kept == [True, True] and window.shots[0] == (0, 0.5)
+    window.exclude(0)  # re-excluding the filled shot re-enters the fill loop
+    assert window.shots[0] == (1, 1.0)
+    assert window.kept[0] is True
+    assert [c["mode"] for c in window.regenerate_calls] == ["fill", "fill"]
+
+
+# ---- P5-5: no over-fill, no false « Trou restant » when the song is already covered ----
+
+def test_no_overfill_and_no_false_trou_restant_when_song_already_covered(tmp_path):
+    # the override spans both first slots: kept coverage (5.0 + 3.0) == song (8.0) with a hole
+    state = [(0, 0.0, 5.0), None, (1, 2.0)]
+    window, _, _ = make_window(tmp_path, shots=list(state), cuts=CUTS3)
+    assert window.kept_coverage() >= CUTS3[-1] - 1e-9
+    window.exclude(1)  # already excluded: coverage still spans the whole song
+    assert window.regenerate_calls == []  # draw count 0: regenerate never called
+    texts = [c.kwargs.get("text") for c in window.fill_status.configure.call_args_list]
+    assert not any(t and "Trou restant" in t for t in texts)
+
+
+# ---- P5-6: « Tout régénérer » confirm mode (accept / timeout revert) ----
+
+def test_regenerate_confirm_mode_second_click_executes(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.regenerate_all()  # first click: arms the confirm mode only
+    assert window._confirming is True
+    assert window.regenerate_button.configure.call_args.kwargs["text"] == preview_ui.CONFIRM_REGENERATE
+    assert window.regenerate_calls == []
+    window.regenerate_all()  # second click within 5 s: executes
+    assert window._confirming is False
+    assert [c["mode"] for c in window.regenerate_calls] == ["all"]
+    assert window.regenerate_button.configure.call_args.kwargs["text"] == preview_ui.REGENERATE_ALL
+
+
+def test_regenerate_confirm_mode_timeout_reverts_label_without_executing(tmp_path):
+    window, root, _ = make_window(tmp_path)
+    scheduled = {}
+    root.after.side_effect = lambda ms, cb: scheduled.setdefault(ms, cb) or f"after:{ms}"
+    window.regenerate_all()
+    assert window.regenerate_button.configure.call_args.kwargs["text"] == preview_ui.CONFIRM_REGENERATE
+    assert preview_ui.CONFIRM_TIMEOUT_MS in scheduled
+    scheduled[preview_ui.CONFIRM_TIMEOUT_MS]()  # 5 s elapsed: root.after reverts the label
+    assert window._confirming is False
+    assert window.regenerate_button.configure.call_args.kwargs["text"] == preview_ui.REGENERATE_ALL
+    assert window.regenerate_calls == []  # no wipe on timeout
+
+
+# ---- P5-7: active Garder/Exclure state readable on the button text (D16, AC-UI-1..3) ----
+
+def test_active_state_readable_on_button_text_plus_status_never_color_alone(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    assert window.cards[0]["keep"].configure.call_args.kwargs["text"] == "✓ Garder"
+    assert window.cards[0]["exclude"].configure.call_args.kwargs["text"] == "Exclure"
+    assert window.cards[0]["status"].configure.call_args.kwargs["text"] == preview_ui.KEPT
+    window.exclude(0)  # the default fill stub fills nothing: the slot stays excluded
+    assert window.kept[0] is False
+    assert window.cards[0]["exclude"].configure.call_args.kwargs["text"] == "✗ Exclure"
+    assert window.cards[0]["keep"].configure.call_args.kwargs["text"] == "Garder"
+    assert window.cards[0]["status"].configure.call_args.kwargs["text"] == preview_ui.EXCLUDED
+    window.keep(0)
+    assert window.cards[0]["keep"].configure.call_args.kwargs["text"] == "✓ Garder"
+
+
+# ---- P5-8: C/F/B markers in labeled slack bands + legend + beat grid (D17, AC-UI-5) ----
+
+def test_transition_markers_in_slack_bands_legend_and_beat_grid(tmp_path):
+    cuts = [0.0, 2.0, 5.0, 8.0, 11.0]
+    shots = [(0, 0.0), (1, 1.0), (0, 2.0), (1, 3.0)]
+    transitions = [(0.0, None), (0.2, None), (0.3, "linear_x.pgm")]  # C, F, B
+    window, _, _ = make_window(tmp_path, cuts=cuts, shots=shots, transitions=transitions)
+    scale = (preview_ui.TIMELINE_WIDTH - 2) / cuts[-1]
+    markers = [(c.args[0], c.kwargs["text"]) for c in window.timeline.create_text.call_args_list
+               if c.kwargs.get("text") in ("C", "F", "B")]
+    assert [m[1] for m in markers] == ["C", "F", "B"]  # one marker per transition
+    for (x, _), cut in zip(markers, cuts[1:-1]):
+        assert abs(x - cut * scale) < 1e-9  # each marker sits on its cut line
+    bands = [c.args for c in window.timeline.create_rectangle.call_args_list
+             if c.kwargs.get("outline") == preview_ui.SLACK_COLOR]
+    assert len(bands) == 3
+    # slack band of the B transition (0.3 s at cut 8.0): ± 0.15 s, clamped to adjacent shots
+    assert abs(bands[2][0] - (8.0 - 0.15) * scale) < 1e-9
+    assert abs(bands[2][2] - (8.0 + 0.15) * scale) < 1e-9
+    # shot rectangles stay exactly on the beat grid (D10 intact)
+    rects = [c.args for c in window.timeline.create_rectangle.call_args_list
+             if c.kwargs.get("fill") == "#9ecbff"]
+    assert [r[0] for r in rects] == [c * scale for c in cuts[:-1]]
+    # the kept/excluded markers are text too (D16/AC-UI-4)
+    shot_labels = [c.kwargs["text"] for c in window.timeline.create_text.call_args_list
+                   if c.kwargs.get("text", "")[:1].isdigit()]
+    assert shot_labels == ["1✓", "2✓", "3✓", "4✓"]
+    # legend widget with the exact D17 wording (AC-UI-5)
+    assert any(c.kwargs.get("text") == preview_ui.TRANSITION_LEGEND
+               for c in window.mock_tk.Label.call_args_list)
+    assert preview_ui.TRANSITION_LEGEND == (
+        "C = coupe sèche · F = fondu (court 0,2 s / long 0,6 s) · B = balayage (0,3 s). "
+        "Chaque transition peut glisser dans sa bande de slack (± la moitié de sa durée) "
+        "autour de la coupe : le timing entre transitions n'est pas strict.")
+
+
+def test_transitions_default_to_hard_cut_markers(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    markers = [c.kwargs["text"] for c in window.timeline.create_text.call_args_list
+               if c.kwargs.get("text") in ("C", "F", "B")]
+    assert markers == ["C"]  # one hard cut between the two shots
+
+
+# ---- P5-9: B-1 regression — whitelist immediately before every -i, all five sites ----
+
+def test_regression_B1_whitelist_immediately_before_every_i_at_all_five_sites(tmp_path):
+    for name in ("cv2", "librosa", "numpy"):  # heavy deps stubbed when absent
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            sys.modules[name] = mock.MagicMock()
+    import auto_beat
+
+    def check(cmd):
+        sites = [i for i, token in enumerate(cmd) if token == "-i"]
+        assert sites, f"no -i in {cmd}"
+        for i in sites:
+            assert cmd[i - 2:i] == ["-protocol_whitelist", "file,pipe"], cmd
+
+    out = str(tmp_path / "o.png")
+    with mock.patch.object(preview_ui.subprocess, "run",
+                           return_value=subprocess.CompletedProcess([], 0)) as run:
+        preview_ui.extract_thumbnail("ffmpeg", "v.mp4", 1.0, out)
+        check(run.call_args.args[0])
+    with mock.patch.object(preview_ui.subprocess, "run",
+                           return_value=subprocess.CompletedProcess([], 0)) as run:
+        preview_ui.write_excerpt("ffmpeg", "v.mp4", 0.0, 1.0, out)
+        check(run.call_args.args[0])
+    check(preview_ui.playback_command("ffplay", "v.mp4", 0.0, 1.0))
+    with mock.patch.object(auto_beat.subprocess, "run",
+                           return_value=subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")) as run:
+        auto_beat.read_keyframes("v.mp4", gpu=False)
+        check(run.call_args.args[0])
+    with mock.patch.object(auto_beat.subprocess, "run",
+                           return_value=subprocess.CompletedProcess([], 0, stderr=b"")) as run:
+        auto_beat.creation_date("v.mp4")
+        check(run.call_args.args[0])
+
+
+# ---- P5-10: card census — both Garder/Exclure buttons on every card (AC-UI-1) ----
+
+def test_every_card_keeps_both_garder_and_exclure_buttons(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=list(RESUMED), cuts=CUTS3)
+    assert len(window.cards) == 3
+    for card in window.cards:
+        assert card["keep"] is not None and card["exclude"] is not None
+    texts = [c.kwargs.get("text") for c in window.mock_ttk.Button.call_args_list]
+    assert texts.count("Garder") == 3 and texts.count("Exclure") == 3
+
+
+# ---- P5-11: UI thread never blocks; teardown cancels timers + futures ----
+
+def test_close_cancels_pending_confirm_timer_and_pool_with_cancel_futures(tmp_path):
+    window, root, pool = make_window(tmp_path)
+    window.regenerate_all()  # arms the 5 s confirm revert timer
+    assert window._confirm_after is not None
+    window.close()
+    root.after_cancel.assert_any_call(window._confirm_after)
+    pool.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
+    root.destroy.assert_called_once()
