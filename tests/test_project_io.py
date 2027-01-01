@@ -245,3 +245,83 @@ def test_import_pulls_no_tkinter():
     code = "import sys, project_io; sys.exit(1 if 'tkinter' in sys.modules else 0)"
     result = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True)
     assert result.returncode == 0, result.stderr.decode()
+
+
+# ---- default_folder: derived footage folder (D14, SEC-6) -------------------
+
+def test_default_folder_common_parent(tmp_path):
+    # P2-1: videos spread under one tree -> their common parent, not the project dir
+    rushes = tmp_path / "rushes"
+    (rushes / "deep").mkdir(parents=True)
+    catalog = make_catalog(rushes, "a.MP4") + make_catalog(rushes / "deep", "b.MP4")
+    holder = tmp_path / "holder"
+    holder.mkdir()
+    out, _, _ = write_sample(holder, [(0, 0.0), (1, 1.0)], catalog=catalog, name="proj")
+    project = project_io.load_project(out)
+    folder = project_io.default_folder(project)
+    assert folder == os.path.realpath(str(rushes))
+    assert folder != os.path.realpath(str(holder))  # the fallback is not used
+
+
+def test_default_folder_single_video(tmp_path):
+    # P2-2: one video -> its own folder, even when the project sits elsewhere
+    catalog = make_catalog(tmp_path, "only.MP4")
+    holder = tmp_path / "holder"
+    holder.mkdir()
+    out, _, _ = write_sample(holder, [(0, 0.0)], cuts=(0.0, 2.0), audio=2.0,
+                             catalog=catalog, name="solo")
+    project = project_io.load_project(out)
+    assert project_io.default_folder(project) == os.path.realpath(str(tmp_path))
+
+
+def test_default_folder_mixed_roots_fall_back(tmp_path):
+    # P2-3: paths without a common root -> fallback dirname(project.path)
+    holder = tmp_path / "holder"
+    holder.mkdir()
+    state = project_io.ProjectState(path=str(holder / "p.kdenlive"), name="p",
+                                    music_path="",
+                                    videos=["C:\\rushes\\a.mp4", "D:\\rushes\\b.mp4"],
+                                    entries=[])
+    assert project_io.default_folder(state) == os.path.realpath(str(holder))
+
+
+def test_default_folder_dotdot_falls_back(tmp_path):
+    # P2-3: a ".." in the derived common path -> fallback dirname(project.path)
+    holder = tmp_path / "holder"
+    holder.mkdir()
+    video = tmp_path / "v.MP4"
+    video.write_text("")
+    state = project_io.ProjectState(path=str(holder / "p.kdenlive"), name="p",
+                                    music_path="",
+                                    videos=[str(tmp_path / "sub" / ".." / "v.MP4")],
+                                    entries=[])
+    assert project_io.default_folder(state) == os.path.realpath(str(holder))
+
+
+def test_default_folder_empty_videos_fail_closed(tmp_path):
+    # P2-4: no video to derive from -> ProjectLoadError (E9), never a guess
+    state = project_io.ProjectState(path=str(tmp_path / "p.kdenlive"), name="p",
+                                    music_path="", videos=[], entries=[])
+    with pytest.raises(project_io.ProjectLoadError):
+        project_io.default_folder(state)
+
+
+def test_default_folder_unchecked_fallback_raises(tmp_path):
+    # fail-closed tail: when even the fallback is not a directory -> E9
+    state = project_io.ProjectState(path="/nonexistent/dir/p.kdenlive", name="p",
+                                    music_path="",
+                                    videos=["C:\\a.mp4", "D:\\b.mp4"], entries=[])
+    with pytest.raises(project_io.ProjectLoadError):
+        project_io.default_folder(state)
+
+
+def test_default_folder_pure_stdlib_no_tkinter():
+    # P2-5: the derivation runs in a fresh interpreter with no tkinter pulled in
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = ("import sys, project_io; "
+            "s = project_io.ProjectState(path='/tmp/p.kdenlive', name='p', music_path='', "
+            "videos=['/tmp/a.mp4', '/tmp/b.mp4'], entries=[]); "
+            "import os; assert os.path.isdir(project_io.default_folder(s)); "
+            "sys.exit(1 if 'tkinter' in sys.modules else 0)")
+    result = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True)
+    assert result.returncode == 0, result.stderr.decode()
