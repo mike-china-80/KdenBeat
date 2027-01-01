@@ -79,6 +79,33 @@ def footage(tmp_path):
     return str(tmp_path), "song.mp3"
 
 
+def make_project(tmp_path, name="montage_v01"):
+    """A minimal valid .kdenlive project (document 1.1) over the folder's media.
+
+    Returns (project path, video path, music path); the folder of the videos
+    is tmp_path itself, so project_io.default_folder derives it.
+    """
+    folder, _ = footage(tmp_path)
+    video = str(tmp_path / "clip_a.MP4")
+    music = str(tmp_path / "song.mp3")
+    xml = (
+        '<mlt>'
+        '<playlist id="main_bin">'
+        '<property name="kdenlive:docproperties.version">1.1</property>'
+        '</playlist>'
+        f'<chain id="chain0"><property name="resource">{video}</property>'
+        '<property name="kdenlive:id">0</property></chain>'
+        f'<chain id="chain_music"><property name="resource">{music}</property>'
+        '<property name="kdenlive:id">1</property></chain>'
+        '<playlist id="playlist0"><entry producer="chain0" in="0" out="24"/></playlist>'
+        '<tractor id="tractor1"><track producer="playlist0"/></tractor>'
+        '</mlt>'
+    )
+    path = tmp_path / f"{name}.kdenlive"
+    path.write_text(xml, encoding="utf-8")
+    return str(path), video, music
+
+
 # ---- display_available ---------------------------------------------------
 
 def test_display_available_false_on_tclerror():
@@ -142,6 +169,11 @@ def test_launch_blocker_resume_and_seed_reasons(tmp_path):
     assert launcher_ui.launch_blocker(
         folder, "ok", music, "/nope.kdenlive",
         launcher_ui.RANDOM_MODE, "") == launcher_ui.C_R6
+    invalid = tmp_path / "broken.kdenlive"
+    invalid.write_bytes(b"<mlt/>")  # present but not a readable project: C-R6 too
+    assert launcher_ui.launch_blocker(
+        folder, "ok", music, str(invalid),
+        launcher_ui.RANDOM_MODE, "") == launcher_ui.C_R6
     assert launcher_ui.launch_blocker(
         folder, "ok", music, "",
         launcher_ui.SEED_MODE, "abc") == launcher_ui.C_R7
@@ -149,12 +181,118 @@ def test_launch_blocker_resume_and_seed_reasons(tmp_path):
 
 def test_launch_blocker_none_when_all_valid(tmp_path):
     folder, music = footage(tmp_path)
-    project = tmp_path / "montage_v01.kdenlive"
-    project.write_bytes(b"<mlt/>")
-    assert launcher_ui.launch_blocker(folder, "ok", music, str(project),
+    project, _, _ = make_project(tmp_path)
+    assert launcher_ui.launch_blocker(folder, "ok", music, project,
                                        launcher_ui.SEED_MODE, "42") is None
     assert launcher_ui.launch_blocker(folder, "ok", music, "",
                                        launcher_ui.RANDOM_MODE, "") is None
+
+
+# ---- P4: resume without paths (MD-11) -------------------------------------
+
+def test_P4_1_resume_only_is_launchable_without_folder_or_music(tmp_path):
+    project, _, _ = make_project(tmp_path)
+    # Acceptance: no C-R1/C-R4 when only a valid resume file is present.
+    for status in ("ok", "unchecked"):
+        assert launcher_ui.launch_blocker(
+            "", status, "", project,
+            launcher_ui.RANDOM_MODE, "") is None
+    assert launcher_ui.launch_blocker(
+        "", "ok", "", project, launcher_ui.SEED_MODE, "42") is None
+
+
+def test_P4_2_clearing_the_resume_reengages_C_R1_and_C_R4(tmp_path):
+    project, _, _ = make_project(tmp_path)
+    assert launcher_ui.launch_blocker(
+        "", "unchecked", "", "", launcher_ui.RANDOM_MODE, "") == launcher_ui.C_R1
+    assert launcher_ui.launch_blocker(
+        "/f", "ok", "", "", launcher_ui.RANDOM_MODE, "") == launcher_ui.C_R4
+    # the same inputs become launchable once a valid resume is present
+    assert launcher_ui.launch_blocker(
+        "", "ok", "", project, launcher_ui.RANDOM_MODE, "") is None
+    assert launcher_ui.launch_blocker(
+        "/f", "ok", "", project, launcher_ui.RANDOM_MODE, "") is None
+
+
+def test_P4_2_derived_folder_problems_block_in_resume_mode(tmp_path):
+    project, _, _ = make_project(tmp_path)
+    assert launcher_ui.launch_blocker(
+        "", "checking", "", project, launcher_ui.RANDOM_MODE, "") == launcher_ui.C_R8
+    assert launcher_ui.launch_blocker(
+        "", "missing", "", project, launcher_ui.RANDOM_MODE, "") == launcher_ui.C_R2
+    assert launcher_ui.launch_blocker(
+        "", "empty", "", project, launcher_ui.RANDOM_MODE, "") == launcher_ui.C_R3
+
+
+def test_state_for_resume_mode_maps_derived_folder_triggers(tmp_path):
+    project, _, _ = make_project(tmp_path)
+    assert launcher_ui.state_for(launcher_ui.C_R2, resume=True) == launcher_ui.L11
+    assert launcher_ui.state_for(launcher_ui.C_R3, resume=True) == launcher_ui.L12
+    assert launcher_ui.state_for(None, resume=True) == launcher_ui.L7
+    assert launcher_ui.state_for(launcher_ui.C_R6, resume=True) == launcher_ui.L5
+    # without a resume the classic wordings are unchanged
+    assert launcher_ui.state_for(launcher_ui.C_R2) == launcher_ui.L2
+    assert launcher_ui.state_for(launcher_ui.C_R3) == launcher_ui.L3
+
+
+def test_load_resume_validates_the_project(tmp_path):
+    project, _, _ = make_project(tmp_path)
+    assert launcher_ui.load_resume("") is None
+    assert launcher_ui.load_resume("/nope.kdenlive") is None
+    broken = tmp_path / "broken.kdenlive"
+    broken.write_bytes(b"<mlt/>")
+    assert launcher_ui.load_resume(str(broken)) is None
+    state = launcher_ui.load_resume(project)
+    assert state is not None and state.path == os.path.abspath(project)
+
+
+def test_catalog_note_L13_only_without_any_matching_video(tmp_path):
+    project, video, _ = make_project(tmp_path)
+    state = launcher_ui.load_resume(project)
+    assert launcher_ui.catalog_note(os.path.dirname(video), state) == ""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert launcher_ui.catalog_note(str(empty), state) == launcher_ui.L13
+    assert launcher_ui.catalog_note(str(empty), None) == ""
+
+
+def test_P4_3_valid_resume_prefills_folder_and_music_readonly(tmp_path):
+    project, video, music = make_project(tmp_path)
+    window, _, _ = make_window()
+    set_fields(window, resume=project)
+    window.apply_resume()
+    assert window.folder_var.get() == os.path.realpath(os.path.dirname(video))
+    assert window.music_var.get() == music
+    window.folder_entry.state.assert_called_with(["readonly"])
+    window.music_entry.state.assert_called_with(["readonly"])
+    folder_captions = [c.kwargs.get("text") for c in window.folder_group.configure.call_args_list]
+    music_captions = [c.kwargs.get("text") for c in window.music_group.configure.call_args_list]
+    assert f"{launcher_ui.FOLDER_GROUP} — {launcher_ui.RESUME_NOTE}" in folder_captions
+    assert f"{launcher_ui.MUSIC_GROUP} — {launcher_ui.RESUME_NOTE}" in music_captions
+    # clearing the resume restores editable entries and the plain captions
+    set_fields(window, resume="")
+    window.apply_resume()
+    window.folder_entry.state.assert_called_with(["!readonly"])
+    window.music_entry.state.assert_called_with(["!readonly"])
+    assert launcher_ui.FOLDER_GROUP in [
+        c.kwargs.get("text") for c in window.folder_group.configure.call_args_list]
+    assert launcher_ui.MUSIC_GROUP in [
+        c.kwargs.get("text") for c in window.music_group.configure.call_args_list]
+
+
+def test_P4_7_resume_flow_needs_zero_mandatory_fields(tmp_path):
+    project, _, _ = make_project(tmp_path)
+    window, root, pool = make_window()
+    set_fields(window, resume=project, seed_mode=launcher_ui.SEED_MODE, seed="42")
+    window.apply_resume()
+    window.folder_status = "ok"  # the derived folder checked out
+    window.refresh()
+    assert window.status.configure.call_args.kwargs["text"] == launcher_ui.L7
+    window.launch()
+    assert window.result == launcher_ui.LauncherConfig(
+        folder=None, music=None, resume=project, seed=42, preview=True)
+    pool.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
+    root.destroy.assert_called_once()
 
 
 @pytest.mark.parametrize("blocker, expected", [
@@ -173,8 +311,9 @@ def test_state_for_wordings(blocker, expected):
     assert launcher_ui.state_for(blocker, launching=True) == launcher_ui.L8
 
 
-def test_states_and_reasons_are_eleven_and_eight_distinct_french_texts():
-    assert len(launcher_ui.STATES) == 11 and len(set(launcher_ui.STATES)) == 11
+def test_P4_5_states_census_is_fourteen_and_reasons_eight_distinct_french_texts():
+    assert len(launcher_ui.STATES) == 14 and len(set(launcher_ui.STATES)) == 14
+    assert (launcher_ui.L11, launcher_ui.L12, launcher_ui.L13) == launcher_ui.STATES[-3:]
     assert len(launcher_ui.DISABLED_REASONS) == 8 and len(set(launcher_ui.DISABLED_REASONS)) == 8
     for text in launcher_ui.STATES + launcher_ui.DISABLED_REASONS:
         assert isinstance(text, str) and text.strip()
@@ -347,15 +486,25 @@ def test_seed_entry_disabled_in_random_mode_enabled_in_seed_mode(tmp_path):
 def test_launch_returns_config_with_entered_params(tmp_path):
     window, root, pool = make_window()
     folder, music = footage(tmp_path)
-    project = tmp_path / "montage_v01.kdenlive"
-    project.write_bytes(b"<mlt/>")
-    set_fields(window, folder=folder, music=music, resume=str(project),
+    set_fields(window, folder=folder, music=music,
                seed_mode=launcher_ui.SEED_MODE, seed="42", preview=True)
     window.folder_status = "ok"
     window.launch()
     assert window.result == launcher_ui.LauncherConfig(
-        folder=folder, music=music, resume=str(project), seed=42, preview=True)
+        folder=folder, music=music, resume=None, seed=42, preview=True)
     pool.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
+    root.destroy.assert_called_once()
+
+
+def test_launch_with_valid_resume_passes_folder_and_music_as_none(tmp_path):
+    project, _, _ = make_project(tmp_path)
+    window, root, pool = make_window()
+    set_fields(window, resume=project, seed_mode=launcher_ui.SEED_MODE, seed="42")
+    window.folder_status = "ok"
+    window.launch()
+    assert window.result.resume == project
+    assert window.result.folder is None  # derived by the resume-first prologue
+    assert window.result.music is None   # restored from chain_music
     root.destroy.assert_called_once()
 
 
