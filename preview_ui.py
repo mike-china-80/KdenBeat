@@ -18,6 +18,10 @@ TIMELINE_WIDTH, TIMELINE_HEIGHT = 1000, 70
 KEPT, EXCLUDED = "Gardé", "Exclu"
 KEEP, EXCLUDE = "Garder", "Exclure"
 KEEP_ACTIVE, EXCLUDE_ACTIVE = "✓ Garder", "✗ Exclure"  # D16: the active state is text, never color alone
+BEFORE, AFTER = "Avant", "Après"
+BEFORE_ACTIVE, AFTER_ACTIVE = "✓ Avant", "✓ Après"  # D18/D16: the active direction is text, never color alone
+DIRECTION_BEFORE, DIRECTION_AFTER = "avant", "après"
+START_MARKER = "(début)"  # D18/D19: shown on the card when the start reached 0 s
 PLAY, STOP = "Lire", "Arrêter"
 PLAYER_UNAVAILABLE = "Lecture indisponible"
 REGENERATE_ALL = "Tout régénérer"
@@ -186,6 +190,10 @@ class PreviewWindow:
         if len(state) != len(shots):
             raise ValueError("initial state must have one entry per shot")
         self.shots = [self._slot_shot(slot) for slot in state]
+        # D18/D19: per-card extension direction (default Après, never persisted) and
+        # the drawn starts, restored by « Garder » after an Avant extension.
+        self.directions = [DIRECTION_AFTER] * len(shots)
+        self.drawn = [slot[1] if slot is not None else None for slot in self.shots]
         # D15 (MD-13): a fresh preview opens with every shot kept; only a resumed
         # excluded slot opens excluded. The fill never fires on open (AC-UX-fill).
         self.kept = [slot is not None for slot in state]
@@ -264,8 +272,9 @@ class PreviewWindow:
         buttons.pack(side="right")
         resize = ttk.Frame(card)
         resize.pack(side="right", padx=4)
-        # Tab order is authored explicitly (D5): widgets are created in the order they receive Tab:
-        # Garder → Exclure → Remplacer → Lire → − → durée → +, then the action bar.
+        # Tab order is authored explicitly (D5/D18): widgets are created in the order they
+        # receive Tab: Garder → Exclure → Remplacer → Lire → − → durée → + → Avant → Après,
+        # then the action bar.
         keep = ttk.Button(buttons, text=KEEP, command=lambda i=index: self.keep(i))
         keep.pack(side="left", padx=2)
         exclude = ttk.Button(buttons, text=EXCLUDE, command=lambda i=index: self.exclude(i))
@@ -286,10 +295,21 @@ class PreviewWindow:
         plus = ttk.Button(resize, text="+", width=3, command=lambda i=index: self.lengthen(i))
         plus.pack(side="left")
         ToolTip(plus, f"Allonger de {RESIZE_STEP_LABEL}")
-        self.tab_order.extend([keep, exclude, replace, play, minus, duration, plus])
+        # D18: the Avant/Après direction selector sits right after « + » (9 tab stops per card)
+        before = ttk.Button(resize, text=BEFORE,
+                            command=lambda i=index: self.set_direction(i, DIRECTION_BEFORE))
+        before.pack(side="left", padx=2)
+        ToolTip(before, f"Allonger avant le début de l'extrait ({RESIZE_STEP_LABEL})")
+        after = ttk.Button(resize, text=AFTER,
+                           command=lambda i=index: self.set_direction(i, DIRECTION_AFTER))
+        after.pack(side="left", padx=2)
+        ToolTip(after, f"Allonger après la fin de l'extrait ({RESIZE_STEP_LABEL})")
+        self.tab_order.extend([keep, exclude, replace, play, minus, duration, plus,
+                               before, after])
         return {"frame": card, "thumbnail": thumbnail, "info": info, "status": status,
                 "play": play, "keep": keep, "exclude": exclude, "replace": replace,
-                "minus": minus, "duration": duration, "plus": plus}
+                "minus": minus, "duration": duration, "plus": plus,
+                "before": before, "after": after}
 
     def build_actions(self):
         bar = ttk.Frame(self.root, padding=6)
@@ -428,6 +448,18 @@ class PreviewWindow:
         card["keep"].configure(text=KEEP_ACTIVE if self.kept[index] else KEEP)
         card["exclude"].configure(text=EXCLUDE_ACTIVE if not self.kept[index] else EXCLUDE)
         self.update_resize_controls(index)
+        self.update_direction_controls(index)
+
+    def update_direction_controls(self, index):
+        """D18/F10: the Avant/Après selector carries the active direction as a text
+        marker (✓, never color alone) and is disabled on an excluded shot — the
+        « (exclu) » marker on the duration label conveys that state by text too."""
+        card = self.cards[index]
+        is_before = self.directions[index] == DIRECTION_BEFORE
+        card["before"].configure(text=BEFORE_ACTIVE if is_before else BEFORE)
+        card["after"].configure(text=AFTER_ACTIVE if not is_before else AFTER)
+        for button in (card["before"], card["after"]):
+            button.state(["disabled"] if not self.kept[index] else ["!disabled"])
 
     def update_resize_controls(self, index):
         """Refreshes the « − / durée / + » controls: disabled at the bounds or when excluded.
@@ -441,9 +473,17 @@ class PreviewWindow:
         at_max = duration >= self.max_duration(index) - 1e-9
         for button, blocked in ((card["minus"], at_min), (card["plus"], at_max)):
             button.state(["disabled"] if not self.kept[index] or blocked else ["!disabled"])
-        marker = ("(exclu)" if not self.kept[index]
-                  else "(max)" if at_max else "(min)" if at_min else "")
-        card["duration"].configure(text=f"{duration:.1f} s {marker}".strip())
+        markers = []
+        if not self.kept[index]:
+            markers.append("(exclu)")
+        elif at_max:
+            markers.append("(max)")
+        elif at_min:
+            markers.append("(min)")
+        if self.shots[index] is not None and self.shots[index][1] <= 1e-9:
+            markers.append(START_MARKER)  # D18/D19: the start reached 0 s
+        card["duration"].configure(
+            text=(f"{duration:.1f} s" + (f" {' '.join(markers)}" if markers else "")))
 
     def refresh_all(self):
         for index in range(len(self.shots)):
@@ -511,16 +551,53 @@ class PreviewWindow:
         return max(MIN_DURATION, self.catalog[video]["duration"] - start - 0.5)
 
     def max_duration(self, index):
-        return min(self.slot_max(index), self.source_max(index))
+        """Direction-aware cap (F6 amendé): Après is capped by the slot and the source;
+        Avant is additionally capped by the headroom `durée + début` (fin fixe, D19)."""
+        cap = min(self.slot_max(index), self.source_max(index))
+        if self.directions[index] == DIRECTION_BEFORE and self.shots[index] is not None:
+            cap = min(cap, self.durations[index] + self.shots[index][1])
+        return cap
 
     def clamp_duration(self, index, value):
         return max(MIN_DURATION, min(value, self.max_duration(index)))
 
     def shrink(self, index):
+        # D19: « − » always trims the end, whatever the chosen direction
         self.resize(index, -RESIZE_STEP)
 
     def lengthen(self, index):
-        self.resize(index, RESIZE_STEP)
+        """« + » extends in the card's chosen direction (D19/F6 amendé)."""
+        if self.directions[index] == DIRECTION_BEFORE:
+            self.lengthen_before(index)
+        else:
+            self.resize(index, RESIZE_STEP)
+
+    def lengthen_before(self, index):
+        """« + Avant »: the end stays fixed, the start moves back (D19). The clamp at
+        start == 0 absorbs the remaining partial step into the duration, so no
+        click is ever ignored; the (début) marker then shows on the card."""
+        if not self.kept[index]:  # excluded shots are not resizable
+            return
+        if index == self.playing:  # any state change on the playing card stops playback
+            self.stop_playback()
+        video, start = self.shots[index]
+        # the end stays fixed: the step is bounded by the slot room and the headroom
+        # start ≥ 0; at start == 0 the remaining partial step is absorbed into the duration
+        room = min(self.slot_max(index) - self.durations[index], start)
+        step = min(RESIZE_STEP, max(0.0, room))
+        new_start = start - step
+        self.shots[index] = (video, new_start)
+        self.durations[index] += step
+        if new_start < start:  # AC-UI-13: the thumbnail -ss follows the new start
+            self.load_thumbnails([index])
+        self.refresh_all()
+
+    def set_direction(self, index, direction):
+        """F10: chooses the extension direction of one card (kept shots only, D18)."""
+        if not self.kept[index]:
+            return
+        self.directions[index] = direction
+        self.refresh_all()
 
     def resize(self, index, delta):
         """Allonger/réduire one shot by delta seconds, clamped to [0.5 s, max] (D2)."""
@@ -537,9 +614,15 @@ class PreviewWindow:
             self.stop_playback()
         if self.shots[index] is None:  # resumed empty slot: pick a shot for it first
             self.shots[index] = self._slot_shot(self.reroll(self.shots, index))
+            self.drawn[index] = self.shots[index][1]
             self.load_thumbnails([index])
+        else:
+            # D19: « Garder » après « Exclure » restores the drawn start and the Après direction
+            video, _ = self.shots[index]
+            self.shots[index] = (video, self.drawn[index])
         self.kept[index] = True
         self.durations[index] = self.cut_duration(index)  # Garder resets the override (D2)
+        self.directions[index] = DIRECTION_AFTER
         self.refresh_all()
 
     def exclude(self, index):
@@ -572,6 +655,8 @@ class PreviewWindow:
         for index, slot in enumerate(filled):
             if slot is not None and not self.kept[index]:
                 self.shots[index] = self._slot_shot(slot)
+                self.drawn[index] = self.shots[index][1]
+                self.directions[index] = DIRECTION_AFTER  # D19: a fresh draw opens Après
                 self.kept[index] = True
                 self.durations[index] = self.cut_duration(index)  # fresh draw: default slot duration
                 added.append(index)
@@ -587,6 +672,8 @@ class PreviewWindow:
     def replace(self, index):
         self.stop_playback()
         self.shots[index] = self._slot_shot(self.reroll(self.shots, index))
+        self.drawn[index] = self.shots[index][1]
+        self.directions[index] = DIRECTION_AFTER  # D19: Remplacer resets the direction
         # the current duration is kept, re-clamped against the new source (D2)
         self.durations[index] = self.clamp_duration(index, self.durations[index])
         self.load_thumbnails([index])
@@ -618,6 +705,8 @@ class PreviewWindow:
     def _regenerate_all_now(self):
         self.stop_playback()
         self.shots = [self._slot_shot(slot) for slot in self.regenerate()]
+        self.drawn = [slot[1] for slot in self.shots]
+        self.directions = [DIRECTION_AFTER] * len(self.shots)  # D19: régénérer resets to Après
         self.kept = [True] * len(self.shots)
         self.durations = [self.cut_duration(i) for i in range(len(self.shots))]  # overrides reset
         self.load_thumbnails(range(len(self.shots)))
