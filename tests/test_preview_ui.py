@@ -27,7 +27,7 @@ CUTS = [0.0, 2.0, 5.0]
 SHOTS = [(0, 0.0), (1, 2.0)]
 
 
-def make_window(tmp_path, ffplay="ffplay", ffmpeg="ffmpeg", shots=None):
+def make_window(tmp_path, ffplay="ffplay", ffmpeg="ffmpeg", shots=None, cuts=None, initial=None):
     """Builds a PreviewWindow with tkinter/ttk and the thread pool mocked out."""
     ttk_mock = mock.MagicMock()
     ttk_mock.Button.side_effect = lambda *a, **k: mock.MagicMock(name=f"button:{k.get('text')}")
@@ -40,10 +40,10 @@ def make_window(tmp_path, ffplay="ffplay", ffmpeg="ffmpeg", shots=None):
          mock.patch.object(preview_ui, "ttk", ttk_mock), \
          mock.patch.object(preview_ui, "ThreadPoolExecutor", return_value=pool):
         window = preview_ui.PreviewWindow(
-            root, CATALOG, CUTS, [0.0, 2.5], "music.mp3", shots or list(SHOTS),
+            root, CATALOG, cuts or CUTS, [0.0, 2.5], "music.mp3", shots or list(SHOTS),
             reroll=lambda current, i: (1, 3.0),
             regenerate=lambda: [(0, 0.0), (1, 2.0)],
-            ffmpeg=ffmpeg, thumb_dir=str(tmp_path), ffplay=ffplay)
+            ffmpeg=ffmpeg, thumb_dir=str(tmp_path), ffplay=ffplay, initial=initial)
     window.pool = pool
     window.root = root
     window.mock_ttk = ttk_mock
@@ -479,3 +479,93 @@ def test_confirm_returns_idx_start_duration_per_kept_shot(tmp_path):
     window.exclude(1)
     window.confirm()
     assert window.result == [(0, 0.0, 1.5), None]  # D4 contract
+
+
+# ---- P4-preview-resume: a resumed project renders pre-filled (D12, F8) ----
+
+CUTS3 = [0.0, 2.0, 5.0, 8.0]                       # three slots
+RESUMED = [(0, 0.0, 1.5), None, (1, 2.0)]         # override, excluded empty slot, default
+
+
+def test_resumed_state_renders_prefilled(tmp_path):
+    window, _, pool = make_window(tmp_path, shots=list(RESUMED), cuts=CUTS3)
+    assert window.shots == [(0, 0.0), None, (1, 2.0)]
+    assert window.kept == [True, False, True]
+    assert window.durations == [1.5, 3.0, 3.0]    # override kept, slots from the cuts
+    # cards show the resumed status and the empty slot has an info line
+    assert window.cards[0]["status"].configure.call_args.kwargs["text"] == preview_ui.KEPT
+    assert window.cards[1]["status"].configure.call_args.kwargs["text"] == preview_ui.EXCLUDED
+    assert "aucun rush" in window.cards[1]["info"].configure.call_args.kwargs["text"]
+    summary = window.summary.configure.call_args.kwargs["text"]
+    assert "2 plan(s) gardé(s) sur 3" in summary and "4.5 s" in summary  # 1.5 + 3.0 kept
+    assert pool.submit.call_count == 2            # no thumbnail job for the empty slot
+
+
+def test_resumed_confirm_returns_d4_contract(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=list(RESUMED), cuts=CUTS3)
+    window.confirm()
+    assert window.result == [(0, 0.0, 1.5), None, (1, 2.0, 3.0)]  # 3-tuples / None (D4)
+
+
+def test_resumed_cancel_still_returns_none(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=list(RESUMED), cuts=CUTS3)
+    window.cancel()
+    assert window.result is None
+
+
+def test_empty_resumed_slot_play_is_disabled_and_a_noop(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=list(RESUMED), cuts=CUTS3)
+    assert mock.call(["disabled"]) in window.cards[1]["play"].state.call_args_list
+    with mock.patch.object(preview_ui.subprocess, "Popen") as popen:
+        window.toggle_play(1)
+        popen.assert_not_called()
+    assert window.playing is None
+    # excluded slots with a real shot stay playable (unchanged behavior)
+    window.exclude(0)
+    with mock.patch.object(preview_ui.subprocess, "Popen") as popen:
+        popen.return_value = running_process()
+        window.toggle_play(0)
+        assert window.playing == 0
+
+
+def test_keep_on_empty_resumed_slot_rerolls_then_keeps(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=list(RESUMED), cuts=CUTS3)
+    window.keep(1)  # the reroll stub returns (1, 3.0)
+    assert window.shots[1] == (1, 3.0)
+    assert window.kept[1] is True
+    assert window.durations[1] == 3.0            # back to the cut interval (D2)
+    assert mock.call(["!disabled"]) in window.cards[1]["play"].state.call_args_list
+    window.confirm()
+    assert window.result == [(0, 0.0, 1.5), (1, 3.0, 3.0), (1, 2.0, 3.0)]
+
+
+def test_resumed_override_still_resizes_within_bounds(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=list(RESUMED), cuts=CUTS3)
+    window.shrink(0)   # 1.5 -> 1.0 s, the resumed override is editable
+    assert window.durations[0] == 1.0
+    window.shrink(1)   # excluded empty slot: not resizable
+    assert window.durations[1] == 3.0
+    window.confirm()
+    assert window.result == [(0, 0.0, 1.0), None, (1, 2.0, 3.0)]
+
+
+def test_initial_kwarg_threads_through_show_preview_to_window():
+    seen = {}
+    window = mock.MagicMock(result=[(0, 0.0, 1.5), None])
+
+    def make_win(root, *args, **kwargs):
+        seen["initial"] = kwargs.get("initial")
+        return window
+
+    with mock.patch.object(preview_ui.tk, "Tk", return_value=mock.MagicMock()), \
+         mock.patch.object(preview_ui, "PreviewWindow", side_effect=make_win):
+        result = preview_ui.show_preview([], [0, 1, 2], [], "m.mp3", [(0, 1.0), (0, 2.0)],
+                                         None, None, "ffmpeg",
+                                         initial=[(0, 1.0, 1.5), None])
+    assert result == [(0, 0.0, 1.5), None]
+    assert seen["initial"] == [(0, 1.0, 1.5), None]
+
+
+def test_initial_state_must_align_with_shots(tmp_path):
+    with pytest.raises(ValueError, match="one entry per shot"):
+        make_window(tmp_path, shots=list(SHOTS), initial=[(0, 0.0)])
