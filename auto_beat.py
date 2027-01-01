@@ -163,7 +163,11 @@ def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, p
               allow_fallback=True):
     """Picks the (video index, start in seconds) of one shot inside its slice.
 
-    With allow_fallback=False, returns None when no action moment fits: the
+    The shot is drawn among the action moments of the slice (random.choice).
+    With no usable action moment, the fallback draws the start with
+    random.uniform in the feasible slice window (D20), mapped onto the
+    covering video and clamped to the source bounds. With
+    allow_fallback=False, returns None when no action moment fits: the
     fill mode (D15) leaves the slot excluded instead of forcing a shot.
     """
     slice_length = total / slice_count
@@ -179,11 +183,17 @@ def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, p
         return random.choice(candidates)
     if not allow_fallback:
         return None
-    # No usable action moment: start of the slice
-    position = max(a, previous_end)
+    # D20: no usable action moment — random draw in the feasible slice window
+    # (slice start, capped by the end of the previous shot, up to the slice end
+    # minus MIN_DURATION), mapped onto the covering video and clamped to the
+    # source bounds. A draw through the random module only: reproducible with
+    # --seed (D3); the allow_fallback=False path above is unchanged (D15).
+    low = max(a, previous_end)
+    high = max(low, b - MIN_DURATION)
+    position = random.uniform(low, high)
     idx = max(k for k, d in enumerate(starts) if d <= min(position, total))
     limit = max(0.0, catalog[idx]["duration"] - shot_duration - 0.5)
-    return idx, min(position - starts[idx], limit)
+    return idx, min(max(0.0, position - starts[idx]), limit)
 
 def catalog_layout(catalog):
     """Returns (start of each video on the end-to-end footage, total length)."""
