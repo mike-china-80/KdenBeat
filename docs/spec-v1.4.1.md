@@ -15,6 +15,11 @@ Les mots-clés DOIT, NE DOIT PAS et PEUT sont à lire au sens de la RFC 2119.
 - « ajouter un plus dans un trou des possibilité de dépalcement des bloques »
 - « un zoom sur ces bloque un ascenseur horizontal »
 
+Retours après la première livraison :
+
+- « je ne peux tjs pas bouger la barre ni la vidéo 29 etc »
+- « je vais avori un trou dans le montage »
+
 ## 2. `auto_beat.py`
 
 - `-m/--music` PEUT être répété : les morceaux sont joués dans l'ordre donné. Une seule occurrence garde le comportement v1.4.0. La liste des options de `--help` est inchangée.
@@ -24,7 +29,7 @@ Les mots-clés DOIT, NE DOIT PAS et PEUT sont à lire au sens de la RFC 2119.
 
 ## 3. Aperçu (`preview_ui.py`)
 
-### 3.1 Décisions (D21–D27)
+### 3.1 Décisions (D21–D32)
 
 | Id | Décision |
 |---|---|
@@ -35,6 +40,11 @@ Les mots-clés DOIT, NE DOIT PAS et PEUT sont à lire au sens de la RFC 2119.
 | D25 | **Tirage entre voisins** (`+` et « Combler les trous ») : l'extrait est pris entre la fin du plan gardé précédent et le début du suivant, de préférence sur un moment d'action. Faute de place, repli sur le tirage de l'emplacement. |
 | D26 | **Frise** : `+` dans chaque trou ; glisser un bloc sur un autre les échange, sur un trou le déplace (les coupes ne bougent pas) ; un clic sur un bloc montre sa carte ; zoom ×1 à ×20 (boutons ou Ctrl + molette) avec ascenseur horizontal (Maj + molette). |
 | D27 | **Ajouter un morceau** : après confirmation, la fenêtre se ferme, le mélange est créé, les coupes sont recalculées et l'aperçu rouvre avec un **tirage entièrement neuf**. Les réglages de la session sont perdus. |
+| D28 | **Barres et blocs déplaçables** (correctif après livraison) : glisser une barre rouge déplace la coupe (durée minimale 0,5 s de chaque côté), ce qui **amende** la règle héritée « jamais un déplacement de coupe » ; glisser un bloc dans le trou qui le précède le colle au bloc précédent ; un `+` apparaît aussi dans le trou d'un plan raccourci ; la molette sur la frise la fait défiler. Les coupes déplacées ne sont appliquées qu'à « Confirmer » et **ne sont pas restaurées par `-r`**. |
+| D29 | **Jamais de chevauchement** : un plan gardé s'arrête au plus au plan gardé suivant ; un emplacement vide affiche sa propre longueur ; une barre déplacée conserve la couverture des emplacements vides par le plan allongé. |
+| D30 | **Petit emplacement vide** (moins de 1 s) : le `+` et « Combler les trous » allongent le plan précédent au lieu de tirer un plan minuscule ; sans plan précédent ou source trop courte, tirage normal. |
+| D31 | **« Confirmer » avec des trous** : la fenêtre demande Oui (combler puis écrire), Non (écrire avec les trous) ou Annuler. |
+| D32 | **Arrondi** : dans `write_project`, la longueur d'un plan est l'écart entre l'image de fin et l'image de position, pour ne plus laisser de trou d'une image. |
 
 Le message « Trou restant » est recalculé après chaque modification.
 
@@ -44,7 +54,7 @@ Le message « Trou restant » est recalculé après chaque modification.
 - **F12 — Réorganiser :** glisser-déposer un bloc gardé sur la frise.
 - **F13 — Enchaîner un morceau :** « Ajouter un morceau… » → confirmation → choix du fichier → nouvel aperçu.
 
-## 4. Critères d'acceptation (AC-34..AC-42) — tous **à vérifier**
+## 4. Critères d'acceptation (AC-34..AC-47) — tous **à vérifier**
 
 | Id | Critère |
 |---|---|
@@ -57,6 +67,11 @@ Le message « Trou restant » est recalculé après chaque modification.
 | AC-40 | Zoom et ascenseur : le clic et le glisser-déposer visent le bon bloc à tout niveau de zoom. |
 | AC-41 | « Ajouter un morceau » puis « Confirmer » écrit un projet avec les deux morceaux. |
 | AC-42 | La reprise (`-r`) d'un projet contenant un plan allongé sur plusieurs emplacements, ou un mélange, restitue l'état confirmé. |
+| AC-43 | Une barre rouge et un bloc se déplacent à la souris ; le projet écrit suit les coupes déplacées. |
+| AC-44 | Après toute suite de modifications, aucun plan gardé ne chevauche un autre. |
+| AC-45 | Après « Combler les trous », un emplacement vide de moins de 1 s est couvert par le plan précédent. |
+| AC-46 | « Confirmer » avec un trou pose la question de D31 et chaque réponse a l'effet annoncé. |
+| AC-47 | Un projet écrit sans exclusion ne contient aucun trou, même d'une image. |
 
 ## 5. Points d'attention connus
 
@@ -65,7 +80,7 @@ Le message « Trou restant » est recalculé après chaque modification.
 3. **Chronologie :** un échange de blocs la rompt volontairement ; le repli de D25 peut aussi la rompre.
 4. **Lanceur graphique :** un seul morceau possible.
 5. **`-r` :** `-m` reste ignoré à la reprise.
-6. **Aucun nouveau test automatisé** pour D21–D27. Deux tests existants ont été modifiés : l'un déclare les boutons `left` / `right`, l'autre simule la fenêtre d'aperçu.
+6. **Aucun nouveau test automatisé** pour D21–D32. D29 et D30 ont été exercés par un script jetable (modifications aléatoires sur 60 montages fictifs, sans anomalie), non versé au dépôt. Deux tests existants ont été modifiés : l'un déclare les boutons `left` / `right`, l'autre simule la fenêtre d'aperçu.
 7. **Tests :** 3 échecs présents avant ces changements (`test_resolve_binary_rejects_relative_results`, `test_round_trip_legacy_2tuples`, `test_default_folder_single_video`). `test_p3_generate_rejects_escaping_output_before_any_write` était instable parce qu'il ouvrait une vraie fenêtre ; il la simule désormais.
 8. **Version :** `VERSION` est `v1.4.1` et le README pointe vers ce document.
 
@@ -73,10 +88,10 @@ Le message « Trou restant » est recalculé après chaque modification.
 
 - [ ] Revue de code indépendante de `auto_beat.py` et `preview_ui.py`.
 - [ ] Revue sécurité de l'appel ffmpeg de jonction des morceaux.
-- [ ] Tests automatisés pour AC-34..AC-42.
+- [ ] Tests automatisés pour AC-34..AC-47.
 - [ ] Analyse des trois échecs du point 7.
 - [x] Cause de l'instabilité du point 7 corrigée.
-- [ ] Essai manuel sur de vrais rushs, puis ouverture des projets produits dans Kdenlive (AC-34 à AC-42).
+- [ ] Essai manuel sur de vrais rushs, puis ouverture des projets produits dans Kdenlive (AC-34 à AC-47).
 - [ ] Arbitrage des points 1 à 3 du §5.
 - [x] `VERSION`, README, CHANGELOG et [note de release](releases/v1.4.1.md) alignés.
 - [ ] Reprise de ces changements dans le suivi ACP.
