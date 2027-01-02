@@ -10,6 +10,7 @@ import subprocess
 import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 import xml.etree.ElementTree as ET
 from xml.dom import minidom
 import cv2
@@ -605,6 +606,48 @@ def load_preview():
         return None
     return preview_ui if preview_ui.display_available() else None
 
+def load_progress():
+    """Opens the preparation window lazily, so that tkinter is only needed with --preview.
+
+    Returns a progress_ui.ProgressWindow, or None when the module, tkinter or a display is unavailable.
+    """
+    try:
+        import progress_ui
+    except ImportError:
+        return None
+    return progress_ui.open_progress()
+
+def _collect(futures, videos, progress=None):
+    """Gathers the video analyses in submission order, logging each one.
+
+    Without `progress` it blocks on each result as before. With it, the window is
+    pumped every 0.05 s while waiting, and its counter follows the analyses.
+
+    Returns the list of analyses. Raises KeyboardInterrupt when the user cancels in
+    the window, so that the caller's interruption path handles both kinds of stop.
+    """
+    analyses = []
+    for v, future in zip(videos, futures):
+        while True:
+            if progress is None:
+                result = future.result()
+                break
+            try:
+                result = future.result(timeout=0.05)
+                break
+            except FutureTimeoutError:
+                progress.pump()
+                if progress.cancelled:
+                    raise KeyboardInterrupt
+        analyses.append(result)
+        print(f"Action analyzed ({len(analyses)}/{len(videos)}): {os.path.basename(v)}"
+              f"  [{creation_date(v)[:19] or 'no date'}]")
+        if progress is not None:
+            progress.set_progress(len(analyses), len(videos), os.path.basename(v))
+            if progress.cancelled:
+                raise KeyboardInterrupt
+    return analyses
+
 def load_launcher():
     """Imports the launcher window lazily, so that tkinter is only needed with no argument.
 
@@ -691,49 +734,58 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resu
         random.seed(seed)
         print(f"Seed: {seed}")
 
-    cuts, audio_duration, beat_times = analyze_beats(music_path, BEATS_PER_SHOT, with_beat_times=True)
-    if preview and len(cuts) < 2:
-        print("No shot detected: the music is too short.")
-        return 1
-    print(f"{len(cuts)-1} rhythmic shots detected over {audio_duration:.1f}s.")
-
-    catalog = []
-    print(f"Analyzing the action in {len(videos)} videos...")
-    pool = ThreadPoolExecutor(max_workers=PARALLEL_ANALYSES)
-    futures = [pool.submit(find_action_moments, v) for v in videos]
-    analyses = []
+    progress = load_progress() if preview else None
     try:
-        # .result() in submission order: the log follows the order of the videos
-        for v, future in zip(videos, futures):
-            analyses.append(future.result())
-            print(f"Action analyzed ({len(analyses)}/{len(videos)}): {os.path.basename(v)}"
-                  f"  [{creation_date(v)[:19] or 'no date'}]")
-    except KeyboardInterrupt:
-        for future in futures:
-            future.cancel()  # belt-and-braces for Python < 3.9 (no cancel_futures)
-        print("Analysis interrupted: no project written.")
-        return 130
-    finally:
-        # Never wait here: on Ctrl+C a worker can stay blocked in a native decode,
-        # and shutdown(wait=True) would hang until every worker finishes.
-        pool.shutdown(wait=False, cancel_futures=True)
-    for v, (duration, action_times) in zip(videos, analyses):
-        if duration > 3.0:
-            catalog.append({"path": os.path.abspath(v), "duration": duration, "action": action_times})
-    if preview and not catalog:
-        print("No usable video: every video is 3.0s or shorter.")
-        return 1
+        if progress:
+            progress.set_stage("Analyse de la musique")
+        cuts, audio_duration, beat_times = analyze_beats(music_path, BEATS_PER_SHOT, with_beat_times=True)
+        if progress:
+            progress.set_stage("Détection des temps")
+        if preview and len(cuts) < 2:
+            print("No shot detected: the music is too short.")
+            return 1
+        print(f"{len(cuts)-1} rhythmic shots detected over {audio_duration:.1f}s.")
 
-    transitions = choose_transitions(music_path, cuts) if TRANSITIONS else []
-    # MD-4: a resumed project restores its shots (kept/excluded, duration
-    # overrides); the cuts and transitions above are recomputed, never parsed.
-    resumed_shots = None
-    if resume is not None:
+        catalog = []
+        print(f"Analyzing the action in {len(videos)} videos...")
+        pool = ThreadPoolExecutor(max_workers=PARALLEL_ANALYSES)
+        if progress:
+            progress.set_stage("Analyse des vidéos")
+        futures = [pool.submit(find_action_moments, v) for v in videos]
         try:
-            resumed_shots = project_io.shots_from_project(project_state, catalog, cuts, FPS)
-        except project_io.ProjectLoadError:
-            print(f"Cannot resume: '{resume}' is not a readable Kdenlive project.")
-            return soft_error
+            analyses = _collect(futures, videos, progress)
+        except KeyboardInterrupt:
+            for future in futures:
+                future.cancel()  # belt-and-braces for Python < 3.9 (no cancel_futures)
+            print("Analysis interrupted: no project written.")
+            return 130
+        finally:
+            # Never wait here: on Ctrl+C a worker can stay blocked in a native decode,
+            # and shutdown(wait=True) would hang until every worker finishes.
+            pool.shutdown(wait=False, cancel_futures=True)
+        for v, (duration, action_times) in zip(videos, analyses):
+            if duration > 3.0:
+                catalog.append({"path": os.path.abspath(v), "duration": duration, "action": action_times})
+        if preview and not catalog:
+            print("No usable video: every video is 3.0s or shorter.")
+            return 1
+
+        if progress:
+            progress.set_stage("Choix des transitions")
+        transitions = choose_transitions(music_path, cuts) if TRANSITIONS else []
+        # MD-4: a resumed project restores its shots (kept/excluded, duration
+        # overrides); the cuts and transitions above are recomputed, never parsed.
+        resumed_shots = None
+        if resume is not None:
+            try:
+                resumed_shots = project_io.shots_from_project(project_state, catalog, cuts, FPS)
+            except project_io.ProjectLoadError:
+                print(f"Cannot resume: '{resume}' is not a readable Kdenlive project.")
+                return soft_error
+    finally:
+        # Closed before show_preview creates its own tk.Tk (one root at a time).
+        if progress:
+            progress.close()
     shots = resumed_shots
     if preview:
         durations = [(sec_to_frames(b) - sec_to_frames(a)) / FPS for a, b in zip(cuts, cuts[1:])]
