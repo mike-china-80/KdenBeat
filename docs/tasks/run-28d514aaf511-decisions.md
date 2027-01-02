@@ -27,3 +27,14 @@
 - **R-A** Window freezes during synchronous steps. Owner: developer. Reopen: if the operator reports the window looks hung.
 - **R-2..R-5** Inherited unchanged from v1.5.0 (CVE-2025-52194 soundfile, CVE-2026-135290 OpenCV, Windows `.venv` run, verbatim pytest output).
 - **Evidence (P5):** `python -m pytest tests -q` → `306 passed in 3.58s` (Python 3.14.4, Linux bench). `auto_beat.py -v` not run (no `cv2` here). The AC-53/AC-54-fail-on-v1.5.0 proof was not run: Not Tested.
+
+- **Full-suite gate.** the full suite is red on the integrated branch (shard 1, shard 2, shard 3, shard 4, shard 5). Phase dev.
+
+- **Full-suite gate.** the full suite is red on the integrated branch (shard 1, shard 2, shard 3, shard 4, shard 5). Phase dev.
+
+- **Full-suite gate.** the full suite is red on the integrated branch (shard 1, shard 2, shard 3, shard 4, shard 5). Phase dev.
+
+## Reservation accepted by the console: review
+
+Accepted in dev with reservations after 2 returns:
+Exclusion fix and its tests are sound and 306 tests pass here. Three defects remain that implement can fix: (1) a cancel during a synchronous stage is ignored and the preview still opens (return 130 after the finally block); (2) the add-music pass has no progress window, contradicting D40 and AC-57, so implement it or amend the spec; (3) the decisions file has the 'Full-suite gate' bullet three times, so collapse it and commit. Reservations (dev): the red shard output was not reproduced, progress_ui was not tested on a real display, and vulnerability feeds were not consulted. Plan mode blocked all edits and commits.
