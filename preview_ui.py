@@ -33,7 +33,7 @@ EXCLUDED_NO_ALTERNATIVE = ("Plan {n} exclu : aucun autre plan disponible pour ce
                            "Trou restant : {hole:.1f} s — ajoutez des rushs ou gardez des plans plus longs.")
 EXCLUDED_ALREADY_COVERED = ("Plan {n} exclu : la sélection couvre déjà toute la chanson "
                             "({song:.1f} s), aucun remplacement nécessaire.")
-STATUS_PREFIXES = ("Trou", "Plan ")  # fill_status texts that refresh_all may clear as stale
+STATUS_PREFIXES = ("Trou", "Plan ", "Durée moyenne")  # fill_status texts that refresh_all may clear as stale
 STATUS_MIN_WRAP = 240     # pixels: narrowest wraplength of the status line
 STATUS_MARGIN = 24        # pixels: window width not available to the status line
 FILL_HOLE = "Trou restant : {hole:.1f} s — ajoutez des rushs ou gardez des plans plus longs."
@@ -53,6 +53,13 @@ ZOOM_STEP, ZOOM_MAX = 1.5, 20.0
 SHORT_SLOT = 1.0          # an empty slot shorter than this goes to the previous shot
 GRAB_PIXELS = 7           # distance to a red bar that grabs it
 SLIDE_LEFT, SLIDE_RIGHT = "◀", "▶"
+SHOT_LENGTH = "Durée moyenne d'un plan (s) :"
+SHOT_LENGTH_APPLY = "Redécouper"
+SHOT_LENGTH_MIN, SHOT_LENGTH_MAX = 0.8, 30.0
+SHOT_LENGTH_WARNING = ("Redécouper en plans de {length:.1f} s en moyenne (environ {count} plans) "
+                       "retire tous les plans : vos réglages actuels seront perdus. Continuer ?")
+SHOT_LENGTH_INVALID = "Durée moyenne : un nombre de secondes entre 0,8 et 30."
+ABANDON_EDITS = "Fermer sans écrire le projet ? Vos réglages seront perdus."
 TRANSITION_LEGEND = ("C = coupe sèche · F = fondu (court 0,2 s / long 0,6 s) · B = balayage (0,3 s). "
                      "Chaque transition peut glisser dans sa bande de slack (± la moitié de sa durée) "
                      "autour de la coupe : le timing entre transitions n'est pas strict.")
@@ -93,6 +100,10 @@ def extract_thumbnail(ffmpeg, video_path, seconds, output_path):
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0 and os.path.isfile(output_path)
+
+
+class ShotLength(float):
+    """Result of the window asking for another cut: the average shot length, in seconds."""
 
 
 def resolve_ffplay(ffplay):
@@ -200,8 +211,12 @@ class PreviewWindow:
 
     def __init__(self, root, catalog, cuts, beat_times, music_path, shots,
                  reroll, regenerate, ffmpeg, thumb_dir, ffplay=None, initial=None,
-                 transitions=None, add_music=False):
+                 transitions=None, add_music=False, player=None, shot_length=None):
         self.add_music_available = add_music
+        self.player = player             # opens the in-app player; None: external playback
+        self.player_window = None
+        self.shot_length = shot_length   # None: no re-cut control
+        self.music_path = music_path
         self.root, self.catalog, self.cuts = root, catalog, list(cuts)
         self.source_cuts = cuts
         self.beat_times, self.reroll, self.regenerate = beat_times, reroll, regenerate
@@ -254,6 +269,7 @@ class PreviewWindow:
         root.protocol("WM_DELETE_WINDOW", self.cancel)
         self.load_thumbnails(range(len(shots)))
         self.refresh_all()
+        self.opened_state = self.state()
         self._playback_after = root.after(PLAYBACK_POLL_MS, self.poll_playback)
 
     # ---- construction -------------------------------------------------
@@ -322,7 +338,7 @@ class PreviewWindow:
         replace.pack(side="left", padx=2)
         play = ttk.Button(buttons,
                           text=PLAY if self.play_available else PLAYER_UNAVAILABLE,
-                          command=lambda i=index: self.toggle_play(i))
+                          command=lambda i=index: self.watch(i))
         if not self.play_available or self.shots[index] is None:
             play.state(["disabled"])  # an empty (resumed excluded) slot has nothing to play
         play.pack(side="left", padx=2)
@@ -370,6 +386,16 @@ class PreviewWindow:
             extra.append(ttk.Button(bar, text=ADD_MUSIC, command=self.ask_music))
         for button in extra:
             button.pack(side="left", padx=4)
+        if self.shot_length is not None:
+            ttk.Label(bar, text=SHOT_LENGTH).pack(side="left", padx=(12, 2))
+            self.length_var = tk.StringVar(value=f"{self.shot_length:.1f}")
+            self.length_box = ttk.Spinbox(bar, from_=SHOT_LENGTH_MIN, to=SHOT_LENGTH_MAX,
+                                          increment=0.5, width=6, textvariable=self.length_var)
+            self.length_box.pack(side="left")
+            self.length_box.bind("<Return>", lambda _event: self.ask_shot_length())
+            apply_button = ttk.Button(bar, text=SHOT_LENGTH_APPLY, command=self.ask_shot_length)
+            apply_button.pack(side="left", padx=4)
+            extra += [self.length_box, apply_button]
         # F9/AC-UI-8: the fill state is announced by this widget's text, on its own
         # full-width line above the bar so that a long message wraps instead of being cut
         self.fill_status = ttk.Label(self.root, anchor="w", justify="left",
@@ -770,6 +796,59 @@ class PreviewWindow:
             self.result = path
             self.close()
 
+    def ask_shot_length(self):
+        """Closes the window asking for another cut of the song."""
+        try:
+            length = float(self.length_var.get().replace(",", "."))
+        except ValueError:
+            length = 0.0
+        if not SHOT_LENGTH_MIN <= length <= SHOT_LENGTH_MAX:
+            self.fill_status.configure(text=SHOT_LENGTH_INVALID)
+            return
+        count = max(1, round(self.cuts[-1] / length))
+        if messagebox.askokcancel(SHOT_LENGTH_APPLY,
+                                  SHOT_LENGTH_WARNING.format(length=length, count=count),
+                                  parent=self.root):
+            self.result = ShotLength(length)
+            self.close()
+
+    # ---- in-app player ---------------------------------------------------
+    def watch(self, index):
+        """« Lire »: the in-app player on the original rush, else external playback."""
+        if self.player is None or self.shots[index] is None:
+            self.toggle_play(index)
+            return
+        self.stop_playback()
+        video, start = self.shots[index]
+        item = self.catalog[video]
+        others = [(f"P{i + 1}", shot[1], shot[1] + self.durations[i])
+                  for i, shot in enumerate(self.shots)
+                  if i != index and self.kept[i] and shot[0] == video]
+        self.player_window = self.player(
+            self.root,
+            title=f"Plan {index + 1} — {os.path.basename(item['path'])}",
+            path=item["path"], source=item["duration"], start=start,
+            duration=self.durations[index], limit=self.slot_max(index),
+            position=self.cuts[index], slot=self.cut_duration(index),
+            music_path=self.music_path, ffmpeg=self.ffmpeg, ffplay=self.ffplay,
+            others=others, refused=[t for v, t in self.rejected[index] if v == video],
+            excluded=not self.kept[index],
+            on_validate=lambda s, d, i=index: self.apply_selection(i, s, d))
+
+    def apply_selection(self, index, start, duration):
+        """The part chosen in the player becomes the shot (and brings it back if excluded)."""
+        self.release(index)
+        video = self.shots[index][0]
+        self.shots[index], self.drawn[index] = (video, start), start
+        self.kept[index] = True
+        self.directions[index] = DIRECTION_AFTER
+        self.durations[index] = duration
+        self.load_thumbnails([index])
+        self.refresh_all()
+
+    def state(self):
+        return (list(self.shots), list(self.durations), list(self.kept), list(self.cuts))
+
     # ---- holes, neighbours and block moves --------------------------------
     def previous_kept(self, index):
         return next((j for j in range(index - 1, -1, -1) if self.kept[j]), None)
@@ -1050,6 +1129,8 @@ class PreviewWindow:
     def keep(self, index):
         if index == self.playing:  # any state change on the playing card stops playback
             self.stop_playback()
+        if self.kept[index] and self.shots[index] is not None:
+            return  # already kept: its adjustments are not thrown away
         if self.shots[index] is None:  # resumed empty slot: pick a shot for it first
             self.shots[index] = self._slot_shot(self.reroll(self.shots, index))
             self.drawn[index] = self.shots[index][1]
@@ -1202,6 +1283,9 @@ class PreviewWindow:
                             parent=self.root)
 
     def cancel(self):
+        if self.state() != self.opened_state and not messagebox.askokcancel(
+                "Annuler", ABANDON_EDITS, default="cancel", parent=self.root):
+            return
         self.result = None
         self.close()
 
@@ -1211,6 +1295,8 @@ class PreviewWindow:
             return
         self._closed = True
         self.stop_playback()
+        if self.player_window is not None:
+            self.player_window.close()
         if self._playback_after is not None:
             try:
                 self.root.after_cancel(self._playback_after)
@@ -1226,7 +1312,8 @@ class PreviewWindow:
 
 
 def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerate, ffmpeg,
-                 ffplay=None, initial=None, transitions=None, add_music=False):
+                 ffplay=None, initial=None, transitions=None, add_music=False,
+                 shot_length=None):
     """Opens the preview window and blocks until Confirm or Cancel.
 
     Args:
@@ -1254,8 +1341,10 @@ def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerat
         A list aligned with the shots, with (video index, start, duration)
         for each kept shot and None for each excluded shot (D4), or None
         when cancelled (or the window was closed). With add_music=True, the
-        path (str) of a song to append may be returned instead.
+        path (str) of a song to append may be returned instead, and with
+        shot_length (the current average, in seconds) a ShotLength to cut again.
     """
+    import player_ui  # lazy, like the preview itself
     thumb_dir = tempfile.mkdtemp(prefix="montage_beat_preview_")
     try:
         root = tk.Tk()
@@ -1266,7 +1355,8 @@ def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerat
         window = PreviewWindow(root, catalog, cuts, beat_times, music_path, shots,
                                reroll, regenerate, ffmpeg=ffmpeg, thumb_dir=thumb_dir,
                                ffplay=ffplay, initial=initial, transitions=transitions,
-                               add_music=add_music)
+                               add_music=add_music, player=player_ui.PlayerWindow,
+                               shot_length=shot_length)
         try:
             root.mainloop()
         finally:

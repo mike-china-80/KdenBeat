@@ -46,6 +46,7 @@ class ProjectState:
     music_path: str  # resource of chain_music, validated (SEC-2)
     videos: list     # resource of each video chain, in kdenlive:id order
     entries: list    # V1 clips (Entry), sorted by timeline position
+    shot_length: float | None = None  # average shot length the cuts were made with
 
 
 def xml_basename(value):
@@ -81,6 +82,15 @@ def _validate_resource(resource, path):
     return resource
 
 
+def _shot_length(text):
+    """The saved average shot length in seconds, or None when absent or out of range."""
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return None
+    return value if 0.8 <= value <= 30.0 else None
+
+
 def load_project(path):
     """Parses a .kdenlive project (document 1.1) read-only.
 
@@ -113,10 +123,12 @@ def load_project(path):
     if root.tag != "mlt":
         raise error
 
-    version = None
+    version = shot_length = None
     for playlist in root.findall("playlist"):
         if playlist.get("id") == "main_bin":
             version = _properties(playlist).get("kdenlive:docproperties.version")
+            shot_length = _shot_length(
+                _properties(playlist).get("kdenlive:docproperties.montage_beat_shot_length"))
     if version != DOCUMENT_VERSION:
         raise error
 
@@ -197,7 +209,7 @@ def load_project(path):
         name = xml_basename(os.path.splitext(os.path.basename(path))[0])
 
     return ProjectState(path=path, name=name, music_path=music[0],
-                        videos=videos, entries=entries)
+                        videos=videos, entries=entries, shot_length=shot_length)
 
 
 def default_folder(state):

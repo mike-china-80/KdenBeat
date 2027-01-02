@@ -326,22 +326,22 @@ def test_control_census_five_groups_plus_launch_cancel_about():
     group_texts = [c.kwargs.get("text") for c in window.mock_ttk.LabelFrame.call_args_list]
     assert group_texts == [launcher_ui.FOLDER_GROUP, launcher_ui.MUSIC_GROUP,
                            launcher_ui.RESUME_GROUP, launcher_ui.DRAW_GROUP,
-                           launcher_ui.PREVIEW_GROUP]
+                           launcher_ui.LENGTH_GROUP, launcher_ui.PREVIEW_GROUP]
     button_texts = [c.kwargs.get("text") for c in window.mock_ttk.Button.call_args_list]
     assert button_texts == [launcher_ui.BROWSE, launcher_ui.BROWSE, launcher_ui.BROWSE,
                              launcher_ui.LAUNCH, launcher_ui.CANCEL, launcher_ui.ABOUT]
     assert launcher_ui.census_ok(window)
 
 
-def test_authored_tab_order_has_thirteen_slots():
+def test_authored_tab_order_has_fourteen_slots():
     window, _, _ = make_window()
     assert window.tab_order == [window.folder_entry, window.folder_browse,
                                 window.music_entry, window.music_browse,
                                 window.resume_entry, window.resume_browse,
                                 window.random_radio, window.seed_radio, window.seed_entry,
-                                window.preview_check,
+                                window.length_box, window.preview_check,
                                 window.launch_button, window.cancel_button, window.about_button]
-    assert len(window.tab_order) == launcher_ui.TAB_SLOTS == 13
+    assert len(window.tab_order) == launcher_ui.TAB_SLOTS == 14
 
 
 # ---- P2-about-gui: « À propos » (MD-25) ------------------------------------
@@ -404,7 +404,7 @@ def test_defaults_prefill_the_fields():
                                           resume="/p.kdenlive", seed=42, preview=False)
     window, _, _ = make_window(defaults)
     values = [c.kwargs.get("value") for c in window.tk_mock.StringVar.call_args_list]
-    assert values == ["/f", "m.mp3", "/p.kdenlive", launcher_ui.SEED_MODE, "42"]
+    assert values == ["/f", "m.mp3", "/p.kdenlive", launcher_ui.SEED_MODE, "42", ""]
     mode_values = [c.kwargs.get("value") for c in window.tk_mock.StringVar.call_args_list]
     assert launcher_ui.SEED_MODE in mode_values
 
