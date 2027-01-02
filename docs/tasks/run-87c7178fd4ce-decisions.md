@@ -15,3 +15,8 @@
   Answer: fill_excluded (F9 redraw) at exclude time first; write_project covering pass (previous clip extends, leading slot stretches first clip back) guarantees zero <blank> when >=1 kept shot; total kept == song duration within 0.05 s.
 - Question: v1.4.1 recheck scope?
   Answer: Full docs/spec-v1.4.1.md §6 list executed with measured evidence (verbatim pytest output, disposition of the 3 known failing tests, AC-34..AC-47 test mapping, ITSO ffmpeg-join audit as security evidence); manual Kdenlive trial carried as reservation R-1.
+
+## Questions to the Project Lead: plan-review
+
+- Question: Should R-1's owner of record be 'operator on the Windows dev box' (harmonizing §3 to §4), with the manual Kdenlive trial on real rushs as reopen condition before tagging v1.5.0?
+  Answer: Yes — team_lead review approved with that harmonization; adopted in the revised plan, and R-3 (Windows-only test suite, owner tester/documentalist) added as a third dev reservation. No question reaches the operator; dev rule 10 applies.
