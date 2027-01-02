@@ -2,6 +2,17 @@
 
 Toutes les évolutions notables de montage_beat sont notées ici.
 
+## [1.5.2]
+
+Hotfix développé hors ACP : à vérifier.
+
+### Corrigé
+- Un plan exclu est remplacé même sans moment d'action disponible : l'extrait est alors tiré entre les deux plans voisins (D41). En 1.5.1 l'emplacement restait le plus souvent vide.
+- Un extrait qui chevauche un extrait exclu n'est plus proposé.
+- Exclure un plan ne remplit plus les emplacements exclus auparavant.
+
+- Spécification : [version 1.5.2](docs/spec-v1.5.2.md), note de tâche [v1.5.2](docs/tasks/v1.5.2.md), note de release [v1.5.2](docs/releases/v1.5.2.md).
+
 ## [1.5.1]
 
 ### Corrigé
