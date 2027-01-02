@@ -38,3 +38,5 @@
 
 Accepted in dev with reservations after 2 returns:
 Exclusion fix and its tests are sound and 306 tests pass here. Three defects remain that implement can fix: (1) a cancel during a synchronous stage is ignored and the preview still opens (return 130 after the finally block); (2) the add-music pass has no progress window, contradicting D40 and AC-57, so implement it or amend the spec; (3) the decisions file has the 'Full-suite gate' bullet three times, so collapse it and commit. Reservations (dev): the red shard output was not reproduced, progress_ui was not tested on a real display, and vulnerability feeds were not consulted. Plan mode blocked all edits and commits.
+
+- **Full-suite gate.** the full suite is red on the integrated branch (shard 1, shard 2, shard 3, shard 4, shard 5). Phase dev.
