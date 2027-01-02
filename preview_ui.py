@@ -28,7 +28,14 @@ PLAYER_UNAVAILABLE = "Lecture indisponible"
 REGENERATE_ALL = "Tout régénérer"
 CONFIRM_REGENERATE = "Confirmer la régénération ?"
 CONFIRM_TIMEOUT_MS = 5000     # seconds*1000: the confirm label reverts after 5 s (D15)
-FILL_COMPLETED = "Complété : +{added} plan(s) — la sélection couvre toute la chanson ({song:.1f} s)."
+EXCLUDED_REPLACED = "Plan {n} exclu : remplacé par {fichier} (entrée {t})."
+EXCLUDED_NO_ALTERNATIVE = ("Plan {n} exclu : aucun autre plan disponible pour cet emplacement. "
+                           "Trou restant : {hole:.1f} s — ajoutez des rushs ou gardez des plans plus longs.")
+EXCLUDED_ALREADY_COVERED = ("Plan {n} exclu : la sélection couvre déjà toute la chanson "
+                            "({song:.1f} s), aucun remplacement nécessaire.")
+STATUS_PREFIXES = ("Trou", "Plan ")  # fill_status texts that refresh_all may clear as stale
+STATUS_MIN_WRAP = 240     # pixels: narrowest wraplength of the status line
+STATUS_MARGIN = 24        # pixels: window width not available to the status line
 FILL_HOLE = "Trou restant : {hole:.1f} s — ajoutez des rushs ou gardez des plans plus longs."
 CLOSE_GAPS = "Combler les trous"
 ABOUT = "À propos"
@@ -363,9 +370,12 @@ class PreviewWindow:
             extra.append(ttk.Button(bar, text=ADD_MUSIC, command=self.ask_music))
         for button in extra:
             button.pack(side="left", padx=4)
-        # F9/AC-UI-8: the fill state is announced by this widget's text
-        self.fill_status = ttk.Label(bar)
-        self.fill_status.pack(side="left", padx=12)
+        # F9/AC-UI-8: the fill state is announced by this widget's text, on its own
+        # full-width line above the bar so that a long message wraps instead of being cut
+        self.fill_status = ttk.Label(self.root, anchor="w", justify="left",
+                                     wraplength=STATUS_MIN_WRAP)
+        self.fill_status.pack(side="bottom", fill="x", padx=6)
+        self.root.bind("<Configure>", self.on_window_resize)
         # MD-25: « À propos » is appended after « Annuler » (rightmost of the bar)
         self.about_button = ttk.Button(bar, text=ABOUT, command=self.about)
         self.about_button.pack(side="right")
@@ -377,6 +387,11 @@ class PreviewWindow:
         self.summary.pack(side="right", padx=12)
         self.tab_order.extend([self.regenerate_button, *extra, self.confirm_button, cancel,
                                self.about_button])
+
+    def on_window_resize(self, event):
+        """Keeps the status line wrapped inside the window (never narrower than STATUS_MIN_WRAP)."""
+        wraplength = max(STATUS_MIN_WRAP, event.width - STATUS_MARGIN)
+        self.fill_status.configure(wraplength=wraplength)
 
     # ---- thumbnails (never blocking the UI thread) ---------------------
     def load_thumbnails(self, indexes):
@@ -563,7 +578,7 @@ class PreviewWindow:
         hole = self.cuts[-1] - self.cuts[0] - total
         if hole > HOLE_TOLERANCE:
             self.fill_status.configure(text=FILL_HOLE.format(hole=hole))
-        elif str(self.fill_status.cget("text")).startswith("Trou"):
+        elif str(self.fill_status.cget("text")).startswith(STATUS_PREFIXES):
             self.fill_status.configure(text="")
 
     def draw_timeline(self):
@@ -1037,47 +1052,58 @@ class PreviewWindow:
         if index == self.playing:
             self.stop_playback()
         if self.shots[index] is not None:
-            self.rejected[index].add(self.shots[index])
+            video = self.shots[index][0]
+            # both the shot and its drawn start: a moved shot must not come back at either
+            self.rejected[index].update({(video, self.shots[index][1]), (video, self.drawn[index])})
         self.kept[index] = False
-        self.fill_excluded()  # F9: an explicit in-session Exclure triggers the auto-fill
+        message = self.fill_excluded(index)  # F9: an explicit in-session Exclure triggers the auto-fill
         self.refresh_all()
+        self.fill_status.configure(text=message)  # after refresh_all, which would overwrite it
 
     def kept_coverage(self):
         """Total duration of the kept shots (duration overrides included)."""
         return sum(d for d, kept in zip(self.durations, self.kept) if kept)
 
-    def fill_excluded(self):
-        """F9/D15 auto-fill: draws only the excluded (None) slots, via the fill mode
-        of the regenerate callback. Kept shots and duration overrides stay untouched.
+    def fill_excluded(self, index):
+        """F9/D15 auto-fill after the exclusion of slot `index`: draws only the excluded
+        (None) slots, via the fill mode of the regenerate callback, which receives the
+        refused excerpts. Kept shots and duration overrides stay untouched.
 
-        Best-effort with a deterministic stopping rule (the callback's own rule):
-        when the kept coverage reaches the song length the fill reports « Complété »,
-        otherwise after a pass that filled nothing it reports « Trou restant ».
-        Never fires when the song is already covered: no draw, no message (no
-        over-fill, no false « Trou restant »). Never called on preview open.
+        A slot is refilled only with an excerpt absent from its `rejected` set, even
+        when the callback ignores it. Never fires when the song is already covered:
+        no draw (no over-fill). Never called on preview open.
+
+        Args:
+            index: the slot just excluded, named in the returned message.
+
+        Returns:
+            The French status text: replaced, no other plan available, or already covered.
         """
         song = self.cuts[-1]
         if self.kept_coverage() >= song - 1e-9:
-            return  # already covered: 0 draws, no fill message
+            return EXCLUDED_ALREADY_COVERED.format(n=index + 1, song=song)
         current = [slot if kept else None for slot, kept in zip(self.shots, self.kept)]
-        filled = self.regenerate(current, mode="fill")
+        filled = self.regenerate(current, mode="fill", rejected=self.rejected)
         added = []
-        for index, slot in enumerate(filled):
-            if slot is not None and not self.kept[index]:
-                self.shots[index] = self._slot_shot(slot)
-                self.drawn[index] = self.shots[index][1]
-                self.directions[index] = DIRECTION_AFTER  # D19: a fresh draw opens Après
-                self.kept[index] = True
-                self.durations[index] = self.cut_duration(index)  # fresh draw: default slot duration
-                added.append(index)
+        for slot_index, slot in enumerate(filled):
+            shot = self._slot_shot(slot)
+            if shot is not None and not self.kept[slot_index] and shot not in self.rejected[slot_index]:
+                self.shots[slot_index] = shot
+                self.drawn[slot_index] = shot[1]
+                self.directions[slot_index] = DIRECTION_AFTER  # D19: a fresh draw opens Après
+                self.kept[slot_index] = True
+                self.durations[slot_index] = self.cut_duration(slot_index)  # fresh draw: default duration
+                added.append(slot_index)
         if added:
             self.load_thumbnails(added)  # newly filled shots are ordinary cards
-        covered = self.kept_coverage()
-        if covered >= song - 1e-9:
-            text = FILL_COMPLETED.format(added=len(added), song=song)
-        else:
-            text = FILL_HOLE.format(hole=song - covered)
-        self.fill_status.configure(text=text)
+        if self.kept[index]:
+            video, start = self.shots[index]
+            return EXCLUDED_REPLACED.format(n=index + 1, fichier=os.path.basename(self.catalog[video]["path"]),
+                                            t=format_time(start))
+        hole = song - self.kept_coverage()
+        if hole <= 1e-9:
+            return EXCLUDED_ALREADY_COVERED.format(n=index + 1, song=song)
+        return EXCLUDED_NO_ALTERNATIVE.format(n=index + 1, hole=hole)
 
     def replace(self, index):
         self.stop_playback()
@@ -1201,8 +1227,10 @@ def show_preview(catalog, cuts, beat_times, music_path, shots, reroll, regenerat
         music_path: music file, shown in the title.
         shots: list of (video index, start in seconds), one per shot.
         reroll: reroll(shots, index) -> new (video index, start) for that shot.
-        regenerate: regenerate(current=None, mode="all") -> a fresh list of shots;
-            mode="fill" (D15/F9) draws only the None slots of `current`.
+        regenerate: regenerate(current=None, mode="all", rejected=None) -> a fresh
+            list of shots; mode="fill" (D15/F9) draws only the None slots of `current`,
+            never an excerpt listed in `rejected[slot]` (a set of (video index, start)
+            per slot, the excerpts the user excluded).
         ffmpeg: ffmpeg executable used for the thumbnails and the fallback excerpt.
         ffplay: ffplay executable used for playback; resolved from the PATH when None.
         initial: optional resumed state (D12/F8), one entry per shot in the D4

@@ -32,7 +32,7 @@ def make_window(tmp_path, ffplay="ffplay", ffmpeg="ffmpeg", shots=None, cuts=Non
     """Builds a PreviewWindow with tkinter/ttk and the thread pool mocked out.
 
     The default `regenerate` stub honours the frozen D15 signature
-    (current=None, mode="all"); every call is recorded in window.regenerate_calls.
+    (current=None, mode="all", rejected=None); every call is recorded in window.regenerate_calls.
     """
     ttk_mock = mock.MagicMock()
     ttk_mock.Button.side_effect = lambda *a, **k: mock.MagicMock(name=f"button:{k.get('text')}")
@@ -43,10 +43,10 @@ def make_window(tmp_path, ffplay="ffplay", ffmpeg="ffmpeg", shots=None, cuts=Non
     pool.submit.side_effect = lambda fn, *a: mock.MagicMock(name="future", done=lambda: False)
     calls = []
 
-    def recording_regenerate(current=None, mode="all"):
-        calls.append({"current": current, "mode": mode})
+    def recording_regenerate(current=None, mode="all", rejected=None):
+        calls.append({"current": current, "mode": mode, "rejected": rejected})
         if regenerate is not None:
-            return regenerate(current, mode)
+            return regenerate(current, mode, rejected)
         if mode == "fill":
             return list(current) if current is not None else [(0, 0.0), (1, 2.0)]
         return [(0, 0.0), (1, 2.0)]
@@ -614,7 +614,7 @@ def test_resumed_preview_opens_verbatim_and_fill_never_fires_on_open(tmp_path):
 # ---- P5-2/P5-4: auto-fill draws only the excluded slots, exact state strings ----
 
 def test_exclude_triggers_fill_that_draws_only_the_excluded_slot(tmp_path):
-    def regen(current=None, mode="all"):
+    def regen(current=None, mode="all", rejected=None):
         if mode == "fill":
             assert current == [None, (1, 2.0)]   # only the excluded slot is None
             return [(0, 0.5), (1, 2.0)]           # the hole is filled with a new draw
@@ -629,11 +629,11 @@ def test_exclude_triggers_fill_that_draws_only_the_excluded_slot(tmp_path):
     assert window.durations[0] == 2.0    # fresh draw: back to the cut interval
     assert window.durations[1] == 2.5    # kept override untouched (D4)
     text = window.fill_status.configure.call_args.kwargs["text"]
-    assert text == "Trou restant : 0.5 s — ajoutez des rushs ou gardez des plans plus longs."
+    assert text == "Plan 1 exclu : remplacé par clip_a.MP4 (entrée 00:00.5)."
 
 
-def test_fill_completed_reports_exact_string(tmp_path):
-    def regen(current=None, mode="all"):
+def test_fill_replaced_reports_exact_string(tmp_path):
+    def regen(current=None, mode="all", rejected=None):
         if mode == "fill":
             return [(0, 0.5), (1, 2.0)]  # fills the hole: coverage reaches the song
         return [(0, 0.0), (1, 2.0)]
@@ -642,7 +642,7 @@ def test_fill_completed_reports_exact_string(tmp_path):
     window.exclude(0)
     assert window.kept == [True, True]
     text = window.fill_status.configure.call_args.kwargs["text"]
-    assert text == "Complété : +1 plan(s) — la sélection couvre toute la chanson (5.0 s)."
+    assert text == "Plan 1 exclu : remplacé par clip_a.MP4 (entrée 00:00.5)."
 
 
 # ---- P5-3: newly filled shots are excludable, re-excluding re-enters the fill ----
@@ -650,7 +650,7 @@ def test_fill_completed_reports_exact_string(tmp_path):
 def test_newly_filled_shots_are_excludable_and_reexclude_reenters_fill(tmp_path):
     draws = iter([[(0, 0.5), (1, 2.0)], [(1, 1.0), (1, 2.0)]])
 
-    def regen(current=None, mode="all"):
+    def regen(current=None, mode="all", rejected=None):
         if mode == "fill":
             return next(draws)
         return [(0, 0.0), (1, 2.0)]
@@ -675,6 +675,83 @@ def test_no_overfill_and_no_false_trou_restant_when_song_already_covered(tmp_pat
     assert window.regenerate_calls == []  # draw count 0: regenerate never called
     texts = [c.kwargs.get("text") for c in window.fill_status.configure.call_args_list]
     assert not any(t and "Trou restant" in t for t in texts)
+
+
+def test_exclusion_messages_exact_text_for_each_outcome(tmp_path):
+    # nothing else fits: the default stub fills nothing
+    window, _, _ = make_window(tmp_path)
+    window.exclude(0)
+    assert window.fill_status.configure.call_args.kwargs["text"] == (
+        "Plan 1 exclu : aucun autre plan disponible pour cet emplacement. "
+        "Trou restant : 2.0 s — ajoutez des rushs ou gardez des plans plus longs.")
+    # song already covered: zero regenerate call
+    state = [(0, 0.0, 5.0), None, (1, 2.0)]
+    window, _, _ = make_window(tmp_path, shots=list(state), cuts=CUTS3)
+    window.exclude(1)
+    assert window.regenerate_calls == []
+    assert window.fill_status.configure.call_args.kwargs["text"] == (
+        "Plan 2 exclu : la sélection couvre déjà toute la chanson (8.0 s), aucun remplacement nécessaire.")
+
+
+def test_refresh_all_clears_a_stale_exclusion_message(tmp_path):
+    window, _, _ = make_window(tmp_path, regenerate=lambda c, m, r: [(0, 0.5), (1, 2.0)])
+    window.exclude(0)
+    window.fill_status.cget.return_value = window.fill_status.configure.call_args.kwargs["text"]
+    window.refresh_all()
+    assert window.fill_status.configure.call_args.kwargs["text"] == ""
+
+
+def test_status_line_is_full_width_above_the_action_bar_and_wraps(tmp_path):
+    window, root, _ = make_window(tmp_path)
+    status_call = next(c for c in window.mock_ttk.Label.call_args_list if c.kwargs.get("anchor") == "w")
+    assert status_call.kwargs["anchor"] == "w" and status_call.kwargs["justify"] == "left"
+    assert status_call.args == (root,)  # the parent is the window, not the action bar
+    window.fill_status.pack.assert_called_once_with(side="bottom", fill="x", padx=6)
+    assert window.fill_status not in window.tab_order  # non-focusable: Tab order unchanged
+    window.on_window_resize(mock.Mock(width=1000))
+    assert window.fill_status.configure.call_args.kwargs == {"wraplength": 976}
+    window.on_window_resize(mock.Mock(width=100))
+    assert window.fill_status.configure.call_args.kwargs == {"wraplength": 240}
+
+
+# ---- P2-exclusion-ui: the excluded excerpts are never drawn again ----
+
+def test_exclusion_single_candidate_stays_excluded(tmp_path):
+    """AC-01b: a fill callback that honours `rejected` (as the real fill_shots does)
+    cannot hand the excluded excerpt back, so the slot stays excluded."""
+    def regen(current=None, mode="all", rejected=None):
+        if mode != "fill":
+            return [(0, 0.0), (1, 2.0)]
+        return [slot if slot is not None or (0, 0.0) in rejected[i] else (0, 0.0)
+                for i, slot in enumerate(current)]
+
+    window, _, _ = make_window(tmp_path, regenerate=regen)
+    window.exclude(0)
+    assert window.kept[0] is False and window.shots[0] == (0, 0.0)  # the fill left the slot excluded
+
+
+def test_exclude_records_shot_and_drawn_start_and_forwards_rejected(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.drawn[0] = 0.5  # the shot was moved after its draw
+    window.shots[0] = (0, 1.0)
+    window.exclude(0)
+    assert window.rejected[0] == {(0, 1.0), (0, 0.5)}
+    call = window.regenerate_calls[0]
+    assert call["mode"] == "fill" and call["rejected"] is window.rejected
+
+
+def test_fill_guard_ignores_a_naive_callback_returning_a_rejected_shot(tmp_path):
+    window, _, _ = make_window(tmp_path, regenerate=lambda c, m, r: [(0, 0.0), (1, 2.0)])
+    window.exclude(0)
+    assert window.kept[0] is False  # (0, 0.0) is rejected for slot 0: not accepted back
+
+
+def test_regenerate_all_still_resets_rejected(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.exclude(0)
+    assert window.rejected[0]
+    window._regenerate_all_now()
+    assert window.rejected == [set(), set()]
 
 
 # ---- P5-6: « Tout régénérer » confirm mode (accept / timeout revert) ----
@@ -1049,11 +1126,14 @@ def test_exclude_same_slot_three_and_four_times_never_absorbs(tmp_path):
 
 
 def test_reexclude_refilled_slot_repeatedly_never_absorbs(tmp_path):
-    draws = iter([[(0, 0.5), (1, 2.0)]] * 4)  # the fill always re-draws the slot
+    """Rewritten for v1.5.1: a refilled slot is excluded again and the exclusions
+    accumulate in `rejected[0]`, so the fill must draw a new excerpt each time
+    (the former stub re-drew the same one, which is now refused)."""
+    draws = iter([(0, 0.5), (0, 0.6), (0, 0.7), (0, 0.8)])
 
-    def regen(current=None, mode="all"):
+    def regen(current=None, mode="all", rejected=None):
         if mode == "fill":
-            return next(draws)
+            return [next(draws), (1, 2.0)]
         return [(0, 0.0), (1, 2.0)]
 
     window, _, _ = make_window(tmp_path, regenerate=regen)
@@ -1061,11 +1141,27 @@ def test_reexclude_refilled_slot_repeatedly_never_absorbs(tmp_path):
         for _ in range(4):
             window.exclude(0)
         absorb_mock.assert_not_called()
-    assert window.kept == [True, True]  # the last fill re-drew the slot: still excludable
-    assert window.shots[0] == (0, 0.5)
+    assert window.kept == [True, True]
+    assert window.shots[0] == (0, 0.8)
+    assert len(window.rejected[0]) == 4  # the original plus the first three re-draws; the last one is kept
     assert [c["mode"] for c in window.regenerate_calls] == ["fill"] * 4
     texts = [c.kwargs.get("text") for c in window.fill_status.configure.call_args_list]
     assert not any(t and "Retiré" in t for t in texts)
+
+
+def test_reexclude_when_the_only_alternative_is_rejected_leaves_the_slot_excluded(tmp_path):
+    def regen(current=None, mode="all", rejected=None):
+        if mode != "fill":
+            return [(0, 0.0), (1, 2.0)]
+        return [slot if slot is not None or (0, 0.5) in rejected[i] else (0, 0.5)
+                for i, slot in enumerate(current)]
+
+    window, _, _ = make_window(tmp_path, regenerate=regen)
+    window.rejected[0].add((0, 0.0))
+    window.exclude(0)
+    assert window.shots[0] == (0, 0.5) and window.kept[0] is True
+    window.exclude(0)  # the only alternative is now rejected too
+    assert window.kept[0] is False
 
 
 # ---- P4-no-gap-reallocation: MD-27 « Confirmer » 2-choice dialog, no holes written ----
