@@ -15,7 +15,7 @@ import os
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import project_io
 
@@ -30,11 +30,13 @@ RANDOM, SEED = "Aléatoire", "Graine"
 SEED_LABEL = "Graine"
 PREVIEW_LABEL = "Aperçu avant écriture"
 LAUNCH, CANCEL = "Lancer", "Annuler"
+ABOUT = "À propos"
+ABOUT_TITLE = "À propos de montage_beat"
 RESUME_NOTE = "repris du projet"  # appended to the folder/music captions on a valid resume (MD-11)
 
 RANDOM_MODE, SEED_MODE = "random", "seed"
 POLL_MS = 50  # UI-thread polling interval for the folder-check job
-TAB_SLOTS = 12  # authored Tab order: 10 field widgets + Lancer + Annuler
+TAB_SLOTS = 13  # authored Tab order: 10 field widgets + Lancer + Annuler + À propos
 
 VIDEO_EXTENSIONS = frozenset(
     {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".mpg", ".mpeg", ".webm", ".ts"})
@@ -223,13 +225,13 @@ class LauncherConfig:
 
 
 def census_ok(window):
-    """True when every authored control of the launcher window is alive (12 tab slots)."""
+    """True when every authored control of the launcher window is alive (13 tab slots)."""
     return (len(window.tab_order) == TAB_SLOTS
             and all(widget is not None for widget in window.tab_order))
 
 
 class LauncherWindow:
-    """The « Lancer un montage » window: five field groups plus « Lancer »/« Annuler »."""
+    """The « Lancer un montage » window: five field groups plus « Lancer »/« Annuler »/« À propos »."""
 
     def __init__(self, root, defaults=None):
         self.root = root
@@ -253,7 +255,7 @@ class LauncherWindow:
             value=SEED_MODE if defaults.seed is not None else RANDOM_MODE)
         self.seed_var = tk.StringVar(value="" if defaults.seed is None else str(defaults.seed))
         self.preview_var = tk.BooleanVar(value=defaults.preview)
-        self.tab_order = []  # focusable widgets, in authored Tab order (12 slots)
+        self.tab_order = []  # focusable widgets, in authored Tab order (13 slots)
         self.build_form()
         self.apply_resume()
         if self._resume_state is None and self.folder_var.get():
@@ -313,19 +315,21 @@ class LauncherWindow:
         self.launch_button.pack(side="left")
         self.cancel_button = ttk.Button(actions, text=CANCEL, command=self.cancel)
         self.cancel_button.pack(side="left", padx=4)
+        self.about_button = ttk.Button(actions, text=ABOUT, command=self.about)
+        self.about_button.pack(side="left", padx=4)
         self.status = ttk.Label(actions, text=L0)
         self.status.pack(side="left", padx=12)
         self.reason = ttk.Label(actions, text="")
         self.reason.pack(side="left", padx=4)
 
         # Tab order is authored explicitly (D13): widgets are created in the order they
-        # receive Tab — the 10 field widgets, then « Lancer », then « Annuler ».
+        # receive Tab — the 10 field widgets, then « Lancer », « Annuler », « À propos ».
         self.tab_order = [self.folder_entry, self.folder_browse,
                           self.music_entry, self.music_browse,
                           self.resume_entry, self.resume_browse,
                           self.random_radio, self.seed_radio, self.seed_entry,
                           self.preview_check,
-                          self.launch_button, self.cancel_button]
+                          self.launch_button, self.cancel_button, self.about_button]
 
     # ---- browse handlers --------------------------------------------------
     def browse_folder(self):
@@ -455,6 +459,13 @@ class LauncherWindow:
         self.status.configure(text=L9)
         self.result = None
         self.close()
+
+    def about(self):
+        """« À propos » (MD-25): shows the version read from the VERSION file."""
+        import auto_beat  # lazy: importing the launcher never pulls in the pipeline
+        messagebox.showinfo(ABOUT_TITLE,
+                            f"montage_beat\nVersion : {auto_beat.read_version()}",
+                            parent=self.root)
 
     def close(self):
         """Safe teardown: pending polling cancelled, pool shut down, then the window."""

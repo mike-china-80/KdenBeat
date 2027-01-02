@@ -31,6 +31,8 @@ CONFIRM_TIMEOUT_MS = 5000     # seconds*1000: the confirm label reverts after 5 
 FILL_COMPLETED = "Complété : +{added} plan(s) — la sélection couvre toute la chanson ({song:.1f} s)."
 FILL_HOLE = "Trou restant : {hole:.1f} s — ajoutez des rushs ou gardez des plans plus longs."
 CLOSE_GAPS = "Combler les trous"
+ABOUT = "À propos"
+ABOUT_TITLE = "À propos de montage_beat"
 HOLES_QUESTION = ("Il reste {hole:.1f} s sans image (écran noir).\n\n"
                   "Oui : combler puis écrire le projet.\nNon : écrire avec les trous.")
 ADD_MUSIC = "Ajouter un morceau…"
@@ -365,13 +367,17 @@ class PreviewWindow:
         # F9/AC-UI-8: the fill state is announced by this widget's text
         self.fill_status = ttk.Label(bar)
         self.fill_status.pack(side="left", padx=12)
+        # MD-25: « À propos » is appended after « Annuler » (rightmost of the bar)
+        self.about_button = ttk.Button(bar, text=ABOUT, command=self.about)
+        self.about_button.pack(side="right")
         cancel = ttk.Button(bar, text="Annuler", command=self.cancel)
         cancel.pack(side="right", padx=4)
         self.confirm_button = ttk.Button(bar, text="Confirmer", command=self.ask_confirm)
         self.confirm_button.pack(side="right")
         self.summary = ttk.Label(bar)
         self.summary.pack(side="right", padx=12)
-        self.tab_order.extend([self.regenerate_button, *extra, self.confirm_button, cancel])
+        self.tab_order.extend([self.regenerate_button, *extra, self.confirm_button, cancel,
+                               self.about_button])
 
     # ---- thumbnails (never blocking the UI thread) ---------------------
     def load_thumbnails(self, indexes):
@@ -1146,6 +1152,15 @@ class PreviewWindow:
         self.result = [(shot[0], shot[1], self.durations[i]) if self.kept[i] else None
                        for i, shot in enumerate(self.shots)]
         self.close()
+
+    def about(self):
+        """« À propos » (MD-25): stops playback, then shows the version read from
+        the VERSION file."""
+        self.stop_playback()
+        import auto_beat  # lazy: importing the preview never pulls in the pipeline
+        messagebox.showinfo(ABOUT_TITLE,
+                            f"montage_beat\nVersion : {auto_beat.read_version()}",
+                            parent=self.root)
 
     def cancel(self):
         self.result = None

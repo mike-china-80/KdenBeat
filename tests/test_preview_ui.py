@@ -970,3 +970,53 @@ def test_direction_buttons_have_explicit_tooltip_text(tmp_path):
     texts = [call.args[1] for call in tooltip.call_args_list]
     assert any("avant" in text.lower() for text in texts)   # AC-UI-14
     assert any("après" in text.lower() for text in texts)
+
+
+# ---- P2-about-gui: « À propos » in the preview action bar (MD-25) ----------
+
+def test_action_bar_has_about_button_appended_after_annuler(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    texts = [c.kwargs.get("text") for c in window.mock_ttk.Button.call_args_list]
+    assert texts.count(preview_ui.ABOUT) == 1
+    assert texts.count("Annuler") == 1  # unchanged
+    assert preview_ui.ABOUT == "À propos"
+    # appended last in the authored tab order, after « Annuler »
+    assert window.tab_order[-1] is window.about_button
+
+
+def test_about_shows_version_dialog_once_with_exact_title_and_body(tmp_path):
+    window, root, _ = make_window(tmp_path)
+    fake_auto_beat = mock.MagicMock()
+    fake_auto_beat.read_version.return_value = "v9.9.9"
+    with mock.patch.dict(sys.modules, {"auto_beat": fake_auto_beat}), \
+         mock.patch.object(preview_ui, "messagebox") as messagebox_mock:
+        window.about()
+    messagebox_mock.showinfo.assert_called_once_with(
+        preview_ui.ABOUT_TITLE, "montage_beat\nVersion : v9.9.9", parent=root)
+    assert preview_ui.ABOUT_TITLE == "À propos de montage_beat"
+
+
+def test_about_body_contains_the_version_file_string(tmp_path):
+    window, root, _ = make_window(tmp_path)
+    version_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                 "VERSION")
+    with open(version_path, encoding="utf-8") as handle:
+        version = handle.read().strip()
+    fake_auto_beat = mock.MagicMock()
+    fake_auto_beat.read_version.return_value = version
+    with mock.patch.dict(sys.modules, {"auto_beat": fake_auto_beat}), \
+         mock.patch.object(preview_ui, "messagebox") as messagebox_mock:
+        window.about()
+    messagebox_mock.showinfo.assert_called_once_with(
+        preview_ui.ABOUT_TITLE, f"montage_beat\nVersion : {version}", parent=root)
+
+
+def test_about_click_stops_playback(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.players[0] = running_process()
+    window.playing = 0
+    with mock.patch.dict(sys.modules, {"auto_beat": mock.MagicMock()}), \
+         mock.patch.object(preview_ui, "messagebox"):
+        window.about()
+    assert window.playing is None
+    assert window.players == {}
