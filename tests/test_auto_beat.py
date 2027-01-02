@@ -379,6 +379,11 @@ def video_blanks(root):
 def test_write_project_excluded_shot_writes_n_minus_1_clips(tmp_path):
     root = parse_project(tmp_path, [(0, 0.0), None])  # 2 shots, one excluded
     assert len(video_entries(root)) == 1
+    # MD-27: the excluded slot is covered by the previous clip — zero <blank>,
+    # and the single entry spans the whole song (AC-44/AC-47: contiguous, no hole)
+    assert video_blanks(root) == []
+    (entry,) = video_entries(root)
+    assert int(entry.get("out")) - int(entry.get("in")) + 1 == auto_beat.sec_to_frames(5.0)
 
 
 def test_write_project_override_frames_match_duration(tmp_path):
@@ -392,15 +397,19 @@ def test_write_project_override_frames_match_duration(tmp_path):
 
 def test_write_project_shortened_shot_leaves_correct_blank(tmp_path):
     root = parse_project(tmp_path, [(0, 0.0, 1.0), (0, 3.0, 2.0)])
-    # the gap left by the shortened first shot, up to the next cut
+    # the gap left by the shortened first shot, up to the next cut — MD-27 covers
+    # only excluded (None) slots, a deliberate shortening of a kept shot keeps its <blank>
     assert [int(b.get("length")) for b in video_blanks(root)] == [
         auto_beat.sec_to_frames(2.0) - auto_beat.sec_to_frames(1.0)]
+    assert len(video_entries(root)) == 2
 
 
 def test_write_project_lengthened_into_excluded_slot(tmp_path):
-    root = parse_project(tmp_path, [(0, 0.0, 3.5), None])  # shot 1 excluded: shot 0 may fill it
+    root = parse_project(tmp_path, [(0, 0.0, 3.5), None])  # shot 1 excluded: shot 0 covers it
     (entry,) = video_entries(root)
-    assert int(entry.get("out")) - int(entry.get("in")) + 1 == auto_beat.sec_to_frames(3.5)
+    # MD-27: the covering pass extends over the whole excluded run, not only the override
+    assert int(entry.get("out")) - int(entry.get("in")) + 1 == auto_beat.sec_to_frames(5.0)
+    assert video_blanks(root) == []
 
 
 def test_write_project_lengthened_past_kept_neighbour_clamped_no_overlap(tmp_path):
@@ -437,6 +446,63 @@ def test_p3_ac33_write_project_before_extended_triplet_clamps_in_at_zero(tmp_pat
     assert int(first.get("in")) == 0
     assert int(first.get("out")) == auto_beat.sec_to_frames(2.0) - 1  # own slot only
     assert int(second.get("in")) >= 0
+
+
+# ---- P4-no-gap-reallocation: MD-27 covering pass, zero <blank> on V1 --------
+
+def test_p4_middle_excluded_slot_covered_contiguous_zero_blank(tmp_path):
+    cuts = (0.0, 2.0, 5.0, 8.0)
+    root = parse_project(tmp_path, [(0, 0.0), None, (1, 1.0)], cuts=cuts, audio=8.0,
+                         catalog=make_catalog(20.0, 20.0))
+    assert video_blanks(root) == []  # the middle excluded slot is covered (AC-44/AC-47)
+    entries = video_entries(root)
+    assert len(entries) == 2
+    # frame-level contiguity: the kept coverage equals the whole song duration
+    total = auto_beat.sec_to_frames(8.0)
+    assert sum(int(e.get("out")) - int(e.get("in")) + 1 for e in entries) == total
+
+
+def test_p4_leading_excluded_slot_stretches_first_kept_clip_to_zero(tmp_path):
+    root = parse_project(tmp_path, [None, (1, 2.0)], catalog=make_catalog(20.0, 20.0))
+    assert video_blanks(root) == []
+    (entry,) = video_entries(root)
+    assert int(entry.get("out")) - int(entry.get("in")) + 1 == auto_beat.sec_to_frames(5.0)
+
+
+def test_p4_trailing_excluded_run_extends_last_kept_clip_to_song_end(tmp_path):
+    cuts = (0.0, 2.0, 5.0, 8.0)
+    root = parse_project(tmp_path, [(0, 0.0), (1, 1.0), None], cuts=cuts, audio=8.0,
+                         catalog=make_catalog(20.0, 20.0))
+    assert video_blanks(root) == []
+    entries = video_entries(root)
+    assert len(entries) == 2
+    assert sum(int(e.get("out")) - int(e.get("in")) + 1 for e in entries) == auto_beat.sec_to_frames(8.0)
+
+
+def test_p4_covering_clamped_to_source_frames_never_writes_past_the_source(tmp_path):
+    # footage shorter than the song: the extension clamps at the source frames
+    # (the UI blocks this case with « Couverture impossible » before writing)
+    root = parse_project(tmp_path, [(0, 0.0), None], catalog=make_catalog(2.0))
+    (entry,) = video_entries(root)
+    assert int(entry.get("out")) - int(entry.get("in")) + 1 == auto_beat.sec_to_frames(2.0)
+    assert int(entry.get("in")) == 0
+    assert video_blanks(root) == []
+
+
+def test_p4_same_shots_twice_byte_identical_project(tmp_path):
+    # the covering pass is a pure function of the shots: same seed, same bytes
+    shots = [(0, 0.0), None, (1, 1.0)]
+    cuts = [0.0, 2.0, 5.0, 8.0]
+    with mock.patch.object(auto_beat.uuid, "uuid4",
+                           return_value=types.SimpleNamespace(hex="fixedhex")), \
+         mock.patch.object(auto_beat.time, "time", return_value=1234567.0):
+        first = str(tmp_path / "first.kdenlive")
+        second = str(tmp_path / "second.kdenlive")
+        auto_beat.write_project(first, "m.mp3", make_catalog(20.0, 20.0), cuts, 8.0,
+                                [(0, None)] * 3, shots)
+        auto_beat.write_project(second, "m.mp3", make_catalog(20.0, 20.0), cuts, 8.0,
+                                [(0, None)] * 3, shots)
+    assert open(first, "rb").read() == open(second, "rb").read()
 
 
 # ---- P5-auto-beat-wiring: D11 dispatch, MD-6 -r/--resume, E10, SEC-3 ----

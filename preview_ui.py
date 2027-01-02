@@ -34,7 +34,9 @@ CLOSE_GAPS = "Combler les trous"
 ABOUT = "À propos"
 ABOUT_TITLE = "À propos de montage_beat"
 HOLES_QUESTION = ("Il reste {hole:.1f} s sans image (écran noir).\n\n"
-                  "Oui : combler puis écrire le projet.\nNon : écrire avec les trous.")
+                  "OK : combler puis écrire le projet.\nAnnuler : ne rien écrire.")
+IMPOSSIBLE_COVERAGE = ("Couverture impossible : {hole:.1f} s restent sans plan — "
+                       "ajoutez des rushs utilisables.")
 ADD_MUSIC = "Ajouter un morceau…"
 ADD_MUSIC_WARNING = ("Ajouter un morceau retire tous les plans sur la nouvelle durée : "
                      "vos réglages actuels seront perdus. Continuer ?")
@@ -1122,15 +1124,28 @@ class PreviewWindow:
         self.refresh_all()
 
     def ask_confirm(self):
-        """The « Confirmer » button: never writes a black hole without asking."""
-        hole = self.cuts[-1] - self.cuts[0] - self.kept_coverage()
+        """The « Confirmer » button: never writes a black hole without asking.
+
+        MD-27: with a remaining hole the dialog offers exactly two choices
+        (combler puis écrire / Annuler, default Annuler) — « écrire avec les
+        trous » is gone. When the coverage stays impossible after the fill
+        (footage shorter than the song), the « Couverture impossible » message
+        is shown and Confirmer is blocked: no project is written with a hole.
+        """
+        song = self.cuts[-1] - self.cuts[0]
+        hole = song - self.kept_coverage()
         if any(self.kept) and hole > HOLE_TOLERANCE:
-            answer = messagebox.askyesnocancel("Trous dans le montage",
-                                               HOLES_QUESTION.format(hole=hole), parent=self.root)
-            if answer is None:
+            answer = messagebox.askokcancel("Trous dans le montage",
+                                            HOLES_QUESTION.format(hole=hole),
+                                            default="cancel", parent=self.root)
+            if not answer:
                 return
-            if answer:
-                self.close_gaps()
+            self.close_gaps()
+            hole = song - self.kept_coverage()
+            if hole > HOLE_TOLERANCE:
+                messagebox.showwarning("Couverture impossible",
+                                       IMPOSSIBLE_COVERAGE.format(hole=hole), parent=self.root)
+                return
         self.confirm()
 
     def confirm(self):

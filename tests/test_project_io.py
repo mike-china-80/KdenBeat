@@ -75,7 +75,10 @@ def test_round_trip_excluded_slot_and_duration_override(tmp_path):
     out, catalog, _ = write_sample(tmp_path, [(0, 0.0), None, (1, 1.0, 1.5)], cuts=cuts, audio=8.0)
     project, shots = load_shots(out, catalog, cuts)
     assert len(shots) == 3
-    assert shots[0][0] == 0 and close(shots[0][1], 0.0) and len(shots[0]) == 2
+    # MD-27: shot 0 was extended over the excluded slot at write time, so the
+    # resume sees its full span as a 3-tuple override (AC-42)
+    assert shots[0][0] == 0 and close(shots[0][1], 0.0) and len(shots[0]) == 3
+    close(shots[0][2], 5.0)  # covers slots 0 and 1: [0, 5 s)
     assert shots[1] is None  # excluded slot round-trips as None
     assert shots[2][0] == 1 and close(shots[2][1], 1.0)
     close(shots[2][2], 1.5)  # entry length != slot: 3-tuple override
@@ -86,7 +89,7 @@ def test_round_trip_override_filling_excluded_slot(tmp_path):
     cuts = [0.0, 2.0, 5.0]
     out, catalog, _ = write_sample(tmp_path, [(0, 0.0, 3.5), None], cuts=cuts, audio=5.0)
     _, shots = load_shots(out, catalog, cuts)
-    close(shots[0][2], 3.5)  # lengthened into the excluded slot
+    close(shots[0][2], 5.0)  # MD-27: lengthened over the whole excluded slot
     assert shots[1] is None
 
 
@@ -112,8 +115,7 @@ def test_round_trip_before_extended_triplet(tmp_path):
     assert shots[0][0] == 0
     assert len(shots[0]) == 3  # still a D4 3-tuple override, not a legacy 2-tuple
     close(shots[0][1], 1.5)  # start moved back, within one frame
-    close(shots[0][2], 2.5)  # duration grown, within one frame
-    close(shots[0][1] + shots[0][2], 4.0)  # BEFORE invariant: end fixed (MD-20)
+    close(shots[0][2], 5.0)  # MD-27: extended over the excluded slot to the song end
     assert shots[1] is None  # the excluded slot stays empty
     assert open(out, "rb").read() == before  # read-only: source byte-identical
 
@@ -125,7 +127,7 @@ def test_round_trip_before_extended_clamped_at_zero(tmp_path):
     before = open(out, "rb").read()
     _, shots = load_shots(out, catalog, cuts)
     assert shots[0][0] == 0 and close(shots[0][1], 0.0) and len(shots[0]) == 3
-    close(shots[0][2], 2.3)
+    close(shots[0][2], 5.0)  # MD-27: covers the excluded slot too
     assert shots[1] is None
     assert open(out, "rb").read() == before
 
@@ -136,7 +138,7 @@ def test_round_trip_before_triplet_with_negative_start_clamps_to_zero(tmp_path):
     out, catalog, _ = write_sample(tmp_path, [(0, -0.5, 2.5), None], cuts=cuts, audio=5.0)
     _, shots = load_shots(out, catalog, cuts)
     assert shots[0][0] == 0 and close(shots[0][1], 0.0) and len(shots[0]) == 3
-    close(shots[0][2], 2.5)
+    close(shots[0][2], 5.0)  # MD-27: covers the excluded slot too
     assert shots[1] is None
 
 
@@ -148,6 +150,39 @@ def test_round_trip_before_extension_never_overlaps_a_kept_slot(tmp_path):
     assert shots[0][0] == 0 and close(shots[0][1], 0.5)
     assert len(shots[0]) == 2  # capped at the 2.0 s slot: legacy 2-tuple, no overlap
     assert shots[1][0] == 1 and close(shots[1][1], 2.0)
+
+
+def v1_signature(path):
+    """The V1 track content of a project: entries and blanks, in timeline order."""
+    import xml.etree.ElementTree as ET
+    root = ET.parse(path).getroot()
+    signature = []
+    for playlist in root.findall(".//playlist"):
+        if playlist.get("id") in ("playlist2", "playlist3"):
+            for child in playlist:
+                if child.tag == "entry":
+                    signature.append(("entry", child.get("producer"),
+                                      child.get("in"), child.get("out")))
+                elif child.tag == "blank":
+                    signature.append(("blank", child.get("length")))
+    return signature
+
+
+def test_p4_round_trip_reallocated_project_is_lossless(tmp_path):
+    # AC-42: a project written with a reallocated (covered) excluded slot
+    # resumes to the same plan, and re-writing that state reproduces the same V1
+    cuts = [0.0, 2.0, 5.0]
+    out, catalog, _ = write_sample(tmp_path, [(0, 0.0), None], cuts=cuts, audio=5.0)
+    before = open(out, "rb").read()
+    assert v1_signature(out) == [("entry", "chain0", "0", str(auto_beat.sec_to_frames(5.0) - 1))]
+    _, shots = load_shots(out, catalog, cuts)
+    assert shots[1] is None                      # the covered slot resumes as excluded
+    assert len(shots[0]) == 3 and shots[0][0] == 0
+    close(shots[0][1], 0.0)
+    close(shots[0][2], 5.0)                      # the extension persisted as an override
+    out2, _, _ = write_sample(tmp_path, shots, cuts=cuts, audio=5.0, name="proj2")
+    assert v1_signature(out2) == v1_signature(out)  # lossless: identical V1 content
+    assert open(out, "rb").read() == before         # read-only: source byte-identical
 
 
 # ---- Rejections: malformed / foreign / hostile documents (E9, SEC-1..4) ----
