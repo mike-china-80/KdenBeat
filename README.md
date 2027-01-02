@@ -61,7 +61,7 @@ Le code est dans [auto_beat.py](auto_beat.py). Le dossier, la musique et la sort
 | `--seed` | graine entière pour reproduire la sélection des plans | aucune (tirage aléatoire) |
 | `-p`, `--preview` | ouvre la fenêtre d'aperçu des plans avant d'écrire le projet | désactivé |
 | `-r`, `--resume` | reprend un projet `.kdenlive` existant en lecture seule, puis écrit une nouvelle version | aucune |
-| `-v`, `--version` | affiche la version sur une seule ligne (`montage_beat v1.5.0`, lue dans [VERSION](VERSION)) et sort avec le code 0, avant tout autre traitement | aucune |
+| `-v`, `--version` | affiche la version sur une seule ligne (`montage_beat v1.5.1`, lue dans [VERSION](VERSION)) et sort avec le code 0, avant tout autre traitement | aucune |
 
 ```bash
 python auto_beat.py --dir "D:\ski_2027" --music "LonelyBoy.mp3"
@@ -71,13 +71,13 @@ python auto_beat.py --dir "D:\ski_2027" --music "LonelyBoy.mp3"
 Lancé **sans aucun argument**, `python auto_beat.py` ouvre la fenêtre « Lancer un montage » (tkinter, déjà fourni avec Python) :
 
 * cinq groupes de champs : **dossier** (texte + « Parcourir… »), **musique** (texte + « Parcourir… », navigation ou saisie libre), **« Reprendre un projet existant »** (sélecteur de fichier `.kdenlive`), tirage **« Aléatoire »** (défaut) avec **« Graine »** entière optionnelle, **« Aperçu avant écriture »** cochée par défaut ;
-* trois boutons : **« Lancer »** exécute le montage avec les paramètres saisis (aucune action de pipeline avant ce clic) ; **« Annuler »** — ou Escape, ou la fermeture de la fenêtre — ferme sans rien écrire et sort avec le code 0 ; **« À propos »** affiche la version lue dans le fichier [VERSION](VERSION) (`montage_beat`, `Version : v1.5.0`) sans rien écrire ;
+* trois boutons : **« Lancer »** exécute le montage avec les paramètres saisis (aucune action de pipeline avant ce clic) ; **« Annuler »** — ou Escape, ou la fermeture de la fenêtre — ferme sans rien écrire et sort avec le code 0 ; **« À propos »** affiche la version lue dans le fichier [VERSION](VERSION) (`montage_beat`, `Version : v1.5.1`) sans rien écrire ;
 * avec un projet repris valide dans « Reprendre un projet existant », **« Lancer »** est actif **sans saisir ni dossier ni musique** : ces deux champs sont pré-remplis en lecture seule avec « repris du projet » dans les légendes des groupes (dossier dérivé du projet, musique restaurée) ; vider la reprise réengage la saisie obligatoire.
 
 Dès qu'un argument est présent (`-h`, `-d`, `-m`, `-o`, `--seed`, `-p`, `-r`, `-v`), le lanceur n'est jamais ouvert et le comportement est celui de la ligne de commande. `-v`/`--version` affiche la version et termine immédiatement :
 
 ```bash
-python auto_beat.py -v        # affiche : montage_beat v1.5.0  (code 0)
+python auto_beat.py -v        # affiche : montage_beat v1.5.1  (code 0)
 ``` Sans argument mais sans affichage (ou sans `tkinter`), le script affiche `No display available: falling back to the default CLI run.` puis effectue le run CLI par défaut de la 1.1.1.
 
 #### Reprendre un projet existant (`--resume`)
@@ -110,7 +110,7 @@ python auto_beat.py --preview
 python auto_beat.py -p --seed 42 --dir "D:\ski_2027" --music "LonelyBoy.mp3"
 ```
 
-La fenêtre montre une timeline et une carte par plan (vignette, source, temps d'entrée et de sortie). Pour chaque plan, **Garder**, **Exclure** ou **Remplacer** — les deux boutons restent présents sur chaque carte et le bouton actif porte un marqueur texte (`✓ Garder` / `✗ Exclure`), tout comme la timeline (`{n}✓` sur un plan gardé, `{n}✗` sur un plan exclu) : l'état n'est jamais indiqué par la seule couleur. **Tous les plans sont gardés par défaut** ; exclure un plan déclenche un remplissage automatique des seuls slots exclus pour couvrir la longueur de la chanson quand c'est possible (les plans nouvellement générés sont eux-mêmes excluables) ; **Tout régénérer** refait un tirage de tous les plans, après confirmation (second clic dans les 5 s). **Confirmer** écrit le projet avec les seuls plans gardés ; **Annuler** (ou fermer la fenêtre) n'écrit rien. Aucun fichier n'est créé avant la confirmation. S'il reste un trou, une boîte de dialogue propose deux choix — combler puis écrire, ou Annuler (choix par défaut) ; si la couverture de la chanson reste impossible, le message « Couverture impossible : … » s'affiche et l'écriture est bloquée. Grâce à la réallocation, la piste vidéo écrite ne contient **jamais de trou** quand au moins un plan est gardé.
+La fenêtre montre une timeline et une carte par plan (vignette, source, temps d'entrée et de sortie). Pour chaque plan, **Garder**, **Exclure** ou **Remplacer** — les deux boutons restent présents sur chaque carte et le bouton actif porte un marqueur texte (`✓ Garder` / `✗ Exclure`), tout comme la timeline (`{n}✓` sur un plan gardé, `{n}✗` sur un plan exclu) : l'état n'est jamais indiqué par la seule couleur. Avant l'aperçu, avec un écran, une fenêtre « Préparation du montage » indique l'avancement en quatre étapes et propose « Annuler » (aucun projet écrit, code 130). **Tous les plans sont gardés par défaut** ; exclure un plan déclenche un remplissage automatique des seuls slots exclus pour couvrir la longueur de la chanson quand c'est possible (les plans nouvellement générés sont eux-mêmes excluables) ; **Tout régénérer** refait un tirage de tous les plans, après confirmation (second clic dans les 5 s). **Confirmer** écrit le projet avec les seuls plans gardés ; **Annuler** (ou fermer la fenêtre) n'écrit rien. Aucun fichier n'est créé avant la confirmation. S'il reste un trou, une boîte de dialogue propose deux choix — combler puis écrire, ou Annuler (choix par défaut) ; si la couverture de la chanson reste impossible, le message « Couverture impossible : … » s'affiche et l'écriture est bloquée. Grâce à la réallocation, la piste vidéo écrite ne contient **jamais de trou** quand au moins un plan est gardé.
 
 Chaque coupe de la timeline est ornée d'un marqueur de transition dans une bande de slack étiquetée — **C** = coupe sèche, **F** = fondu (court 0,2 s / long 0,6 s), **B** = balayage (0,3 s) — avec la légende affichée sous la timeline. Chaque transition peut glisser dans sa bande (± la moitié de sa durée) autour de la coupe : le timing entre transitions n'est pas strict, tandis que les plans restent calés sur la grille de beats.
 
@@ -119,7 +119,7 @@ Chaque carte permet aussi de :
 * **Lire** / **Arrêter** : joue exactement l'extrait du plan (de son entrée à entrée + durée) avec `ffplay`, ou à défaut via le lecteur du système. Le son lu est celui de la **vidéo source**, pas celui de la musique. Cela fonctionne aussi sur un plan exclu, une seule lecture est active à la fois, et si aucun lecteur n'est disponible le bouton est désactivé (« Lecture indisponible ») ;
 * La fenêtre s'ouvre agrandie sur tout l'écran.
 * **◀** / **▶** : décale le début et la fin du plan de 0,5 s dans la vidéo, sans changer sa durée ni sa place sur le rythme.
-* **Exclure** retire le plan de son emplacement et déclenche le remplissage automatique de cet emplacement (réallocation du temps sur les autres captures) : il n'y a plus de comportement spécial à la troisième exclusion, et les exclusions ne sont jamais réinitialisées ;
+* **Exclure** retire le plan de son emplacement et déclenche le remplissage automatique de cet emplacement (réallocation du temps sur les autres captures) ; l'extrait exclu n'est jamais retiré pour cet emplacement (jusqu'à « Tout régénérer »), et s'il n'existe aucun autre extrait l'emplacement reste exclu avec le message « Trou restant » : il n'y a plus de comportement spécial à la troisième exclusion, et les exclusions ne sont jamais réinitialisées ;
 * **À propos** (bouton de la barre d'actions, après « Annuler ») : affiche la version lue dans [VERSION](VERSION).
 * **Combler les trous** : redonne à chaque plan sa durée complète et remplit les emplacements vides, de préférence avec un extrait filmé entre les deux plans voisins.
 * **Frise :** clique sur le **+** vert d'un trou pour le remplir ; glisse un bloc sur un autre pour les échanger (ou sur un trou pour l'y déplacer) ; **Zoom +** / **Zoom −** (ou Ctrl + molette) avec l'ascenseur horizontal.
@@ -129,7 +129,7 @@ Chaque carte permet aussi de :
 
 Avec `--seed N`, la sélection est reproductible : la graine est affichée dans la console (`Seed: N`). Sans `--preview` ni `--seed`, le script se comporte comme en 1.0.0. Si aucun affichage ou `tkinter` n'est disponible, le script s'arrête avec le code 3. Un **Ctrl+C** pendant l'analyse des vidéos annule les tâches en attente, affiche `Analysis interrupted: no project written.` et se termine avec le **code 130**, sans écrire de projet.
 
-Spécifications : [version actuelle 1.5.0](docs/spec-v1.5.0.md), [version 1.4.1](docs/spec-v1.4.1.md) (recheck soldé en 1.5.0, voir §6), [version 1.4.0](docs/spec-v1.4.0.md), [version 1.3.0](docs/spec-v1.3.0.md), [version 1.2.0](docs/spec-v1.2.0.md), [version 1.0.0](docs/spec-v1.0.0-current.md), [version 1.1.0](docs/spec-v1.1.0.md) et [version 1.1.1](docs/spec-v1.1.1.md). Historique : [CHANGELOG.md](CHANGELOG.md).
+Spécifications : [version actuelle 1.5.1](docs/spec-v1.5.1.md), [version 1.5.0](docs/spec-v1.5.0.md), [version 1.4.1](docs/spec-v1.4.1.md) (recheck soldé en 1.5.0, voir §6), [version 1.4.0](docs/spec-v1.4.0.md), [version 1.3.0](docs/spec-v1.3.0.md), [version 1.2.0](docs/spec-v1.2.0.md), [version 1.0.0](docs/spec-v1.0.0-current.md), [version 1.1.0](docs/spec-v1.1.0.md) et [version 1.1.1](docs/spec-v1.1.1.md). Historique : [CHANGELOG.md](CHANGELOG.md).
 
 ### C. Lancer le script
 1. Place tes fichiers `.MP4` de GoPro et le fichier audio dans `C:\202612_ski`.

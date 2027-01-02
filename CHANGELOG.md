@@ -2,6 +2,19 @@
 
 Toutes les évolutions notables de montage_beat sont notées ici.
 
+## [1.5.1]
+
+### Corrigé
+- L'exclusion d'un plan fonctionne de nouveau : le remplissage automatique ne retire plus le même extrait (`(index vidéo, début)`) de l'emplacement exclu. Les extraits exclus sont transmis à `fill_shots`/`pick_shot`/`reroll_shot` par le mot-clé `rejected` ; s'il n'y a aucun autre extrait, l'emplacement reste exclu avec le message « Trou restant » (D37, MD-28, AC-53/AC-54).
+
+### Ajouté
+- Fenêtre de progression en lecture seule « Préparation du montage » entre le lanceur et l'aperçu : quatre étapes, compteur de vidéos analysées, bouton « Annuler » (Escape, Entrée et fermeture équivalents ; code 130, aucun projet écrit). Affichée seulement en mode aperçu avec un écran ; la ligne de commande sans écran est inchangée (D38–D40, AC-55..AC-57, MD-29/MD-30).
+- Trois messages d'état pour l'exclusion (remplacé, aucun autre plan disponible, sélection déjà complète), sur leur propre ligne qui se replie.
+- Spécification : [version 1.5.1](docs/spec-v1.5.1.md) (delta sur la 1.5.0), note de tâche [v1.5.1](docs/tasks/v1.5.1.md) et note de release [v1.5.1](docs/releases/v1.5.1.md).
+
+### Modifié
+- `VERSION` passe à **v1.5.1** ; le README décrit l'exclusion et la fenêtre de préparation, et la version actuelle pointe vers la spécification 1.5.1.
+
 ## [1.5.0]
 
 ### Ajouté
