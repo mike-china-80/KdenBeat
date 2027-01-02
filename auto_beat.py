@@ -189,7 +189,7 @@ def chronological_key(path):
     return (not date, date, gopro_sort_key(path))
 
 def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, previous_end,
-              allow_fallback=True):
+              allow_fallback=True, rejected=None):
     """Picks the (video index, start in seconds) of one shot inside its slice.
 
     The shot is drawn among the action moments of the slice (random.choice).
@@ -198,6 +198,9 @@ def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, p
     covering video and clamped to the source bounds. With
     allow_fallback=False, returns None when no action moment fits: the
     fill mode (D15) leaves the slot excluded instead of forcing a shot.
+    `rejected` is a set of (video index, start) excerpts the user excluded:
+    they are never drawn as action moments; with none left and
+    allow_fallback=False the result is None. The fallback branch ignores it.
     """
     slice_length = total / slice_count
     a, b = slice_index * slice_length, (slice_index + 1) * slice_length
@@ -207,6 +210,7 @@ def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, p
         for t in item["action"]
         if max(a, previous_end) <= starts[idx] + t < b
         and t + shot_duration < item["duration"] - 0.5
+        and (idx, t) not in (rejected or ())
     ]
     if candidates:
         return random.choice(candidates)
@@ -247,17 +251,20 @@ def compute_shots(catalog, shot_durations):
         previous_end = starts[idx] + t + shot_duration
     return shots
 
-def reroll_shot(catalog, shot_durations, shots, index):
-    """Draws a new (video index, start in seconds) for shot `index`, in its own slice."""
+def reroll_shot(catalog, shot_durations, shots, index, rejected=None):
+    """Draws a new (video index, start in seconds) for shot `index`, in its own slice.
+
+    `rejected` is the set of excluded (video index, start) excerpts, see pick_shot.
+    """
     starts, total = catalog_layout(catalog)
     previous_end = 0.0
     if index > 0:
         idx, t = shots[index - 1]
         previous_end = starts[idx] + t + shot_durations[index - 1]
     return pick_shot(catalog, starts, total, index, len(shot_durations),
-                     shot_durations[index], previous_end)
+                     shot_durations[index], previous_end, rejected=rejected)
 
-def fill_shots(catalog, shot_durations, shots, song_duration):
+def fill_shots(catalog, shot_durations, shots, song_duration, rejected=None):
     """D15 / F9 fill mode: draws only the excluded (None) slots.
 
     Kept shots and duration overrides are left untouched (D4 unchanged).
@@ -266,9 +273,12 @@ def fill_shots(catalog, shot_durations, shots, song_duration):
     MIN_DURATION. Deterministic stopping rule: stop when the kept coverage
     reaches the song length, otherwise after the first full pass that fills
     no slot. Best-effort: filling is never guaranteed.
+    `rejected` is a per-slot list of sets of excluded (video index, start)
+    excerpts; None or a list shorter than the shots means no exclusion.
     """
     starts, total = catalog_layout(catalog)
     shots = list(shots)
+    rejected = rejected or []
     while True:
         covered = sum(duration for duration, shot in zip(shot_durations, shots)
                       if shot is not None)
@@ -284,7 +294,8 @@ def fill_shots(catalog, shot_durations, shots, song_duration):
                     previous_end = starts[shots[j][0]] + shots[j][1] + shot_durations[j]
                     break
             draw = pick_shot(catalog, starts, total, index, len(shot_durations),
-                             shot_durations[index], previous_end, allow_fallback=False)
+                             shot_durations[index], previous_end, allow_fallback=False,
+                             rejected=rejected[index] if index < len(rejected) else None)
             if draw is not None:
                 shots[index] = draw
                 filled += 1
@@ -727,12 +738,13 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resu
     if preview:
         durations = [(sec_to_frames(b) - sec_to_frames(a)) / FPS for a, b in zip(cuts, cuts[1:])]
 
-        def regenerate(current=None, mode="all"):
+        def regenerate(current=None, mode="all", rejected=None):
             """D15: mode="all" recomputes every shot; mode="fill" (F9) draws
-            only the excluded (None) slots of `current`, kept shots untouched."""
+            only the excluded (None) slots of `current`, kept shots untouched and
+            the per-slot `rejected` excerpts never drawn again."""
             if mode == "fill":
                 base = current if current is not None else compute_shots(catalog, durations)
-                return fill_shots(catalog, durations, base, audio_duration)
+                return fill_shots(catalog, durations, base, audio_duration, rejected=rejected)
             return compute_shots(catalog, durations)
 
         while True:

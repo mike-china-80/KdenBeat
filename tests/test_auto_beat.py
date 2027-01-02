@@ -933,7 +933,7 @@ def test_p3_regenerate_callback_freezes_fill_signature(tmp_path):
     catalog = make_catalog(30, 30, action=(2.0, 8.0, 15.0))
     durations = [3.0, 3.0]
     current = [(0, 1.0), None]
-    assert regenerate(current, mode="all") != current or True  # mode="all" recomputes
+    assert len(regenerate(current, mode="all", rejected=[{(0, 1.0)}, set()])) == len(durations)
     filled = regenerate(current, mode="fill")  # frozen signature consumed by the preview
     assert filled[0] == (0, 1.0) and filled[1] is not None
 
@@ -1008,3 +1008,51 @@ def test_p3_generate_rejects_escaping_output_before_any_write(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "resolves outside the video folder" in out
     assert not (tmp_path.parent / "escape.kdenlive").exists()  # nothing written, no makedirs
+
+
+def test_regression_exclusion_single_candidate_not_redrawn():
+    catalog = make_catalog(30, action=(1.0,))
+    assert auto_beat.fill_shots(catalog, [3.0], [None], 3.0, rejected=[{(0, 1.0)}]) == [None]
+
+
+def test_pick_shot_never_returns_rejected_candidate():
+    catalog = make_catalog(60, action=(2.0, 8.0, 15.0))
+    starts, total = auto_beat.catalog_layout(catalog)
+    for _ in range(200):
+        draw = auto_beat.pick_shot(catalog, starts, total, 0, 1, 3.0, 0.0, rejected={(0, 8.0)})
+        assert draw in [(0, 2.0), (0, 15.0)]
+
+
+def test_pick_shot_all_rejected_without_fallback_returns_none():
+    catalog = make_catalog(30, action=(2.0,))
+    starts, total = auto_beat.catalog_layout(catalog)
+    assert auto_beat.pick_shot(catalog, starts, total, 0, 1, 3.0, 0.0,
+                               allow_fallback=False, rejected={(0, 2.0)}) is None
+
+
+def test_pick_shot_all_rejected_with_fallback_still_returns_tuple():
+    catalog = make_catalog(30, action=(2.0,))
+    starts, total = auto_beat.catalog_layout(catalog)
+    assert isinstance(auto_beat.pick_shot(catalog, starts, total, 0, 1, 3.0, 0.0,
+                                          rejected={(0, 2.0)}), tuple)
+
+
+def test_reroll_shot_honours_rejected_and_defaults_unchanged():
+    catalog = make_catalog(60, action=(2.0, 8.0))
+    shots = [(0, 2.0)]
+    for _ in range(50):
+        assert auto_beat.reroll_shot(catalog, [3.0], shots, 0, rejected={(0, 2.0)}) == (0, 8.0)
+    random.seed(5)
+    plain = auto_beat.reroll_shot(catalog, [3.0], shots, 0)
+    random.seed(5)
+    assert auto_beat.reroll_shot(catalog, [3.0], shots, 0, rejected=None) == plain
+
+
+def test_fill_shots_same_seed_with_empty_or_none_rejected():
+    catalog = make_catalog(30, 30, action=(2.0, 8.0, 15.0))
+    results = []
+    for rejected in (None, [], [set(), set()]):
+        random.seed(3)
+        results.append(auto_beat.fill_shots(catalog, [3.0, 3.0], [(0, 1.0), None], 6.0,
+                                            rejected=rejected))
+    assert results[0] == results[1] == results[2]
