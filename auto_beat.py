@@ -44,6 +44,34 @@ FFMPEG = resolve_binary("ffmpeg", r"C:\Program Files\kdenlive\bin\ffmpeg.exe")
 FFPLAY = resolve_binary("ffplay", r"C:\Program Files\kdenlive\bin\ffplay.exe")
 # =========================================================
 
+# ================= VERSION =================
+# MD-23: the VERSION file beside this module is the single source of truth.
+# SEC-8/SEC-9: the path derives from __file__ (never user-influenced) and the
+# version string is only printed to stdout, never passed to a subprocess.
+VERSION_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")
+_VERSION_RE = re.compile(r"^v\d+\.\d+\.\d+$")
+
+
+def read_version(path=None):
+    """Validated content of the VERSION file, or "unknown" when missing/invalid.
+
+    Args:
+        path: VERSION file to read; defaults to VERSION_PATH beside this module.
+
+    Returns:
+        The stripped, validated version string (e.g. "v1.4.1"), else "unknown".
+    """
+    try:
+        with open(path or VERSION_PATH, encoding="utf-8") as handle:
+            version = handle.read().strip()
+    except OSError:
+        return "unknown"
+    return version if _VERSION_RE.match(version) else "unknown"
+
+
+APP_VERSION = read_version()
+
+
 def analyze_beats(audio_path, beats_per_shot, with_beat_times=False):
     """Detects the cuts of the music.
 
@@ -726,7 +754,7 @@ def build_parser():
     # AC-22 (MD-11): -d defaults to a None sentinel — the folder is derived
     # from the resumed project (SEC-6), or WORKING_FOLDER without -r. The help
     # text is an explicit string: never %(default)s, never SUPPRESS, so the
-    # seven-option census (AC-13/AC-18) is unchanged.
+    # eight-option census (AC-13/AC-18) stays explicit.
     parser.add_argument("-d", "--dir", default=None, metavar="DIR",
                         help="folder containing the videos (default: derived from the "
                              "resumed project with -r, else the built-in working folder)")
@@ -742,6 +770,10 @@ def build_parser():
     parser.add_argument("-r", "--resume", metavar="PROJECT",
                         help="resume from an existing Kdenlive project (read-only), "
                              "then write a new versioned project")
+    # MD-24: -v/--version prints one line and exits 0 before anything else runs
+    parser.add_argument("-v", "--version", action="version",
+                        version=f"montage_beat {APP_VERSION}",
+                        help="print the version and exit")
     return parser
 
 def run_from_launcher():
