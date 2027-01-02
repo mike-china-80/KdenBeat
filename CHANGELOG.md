@@ -2,6 +2,22 @@
 
 Toutes les évolutions notables de montage_beat sont notées ici.
 
+## [1.6.0]
+
+Développée hors ACP, avec revues UX et UI : à vérifier.
+
+### Ajouté
+- Lecteur intégré ouvert par « Lire » : lecture du rush original, choix de la partie retenue sur la vidéo complète, musique du montage ou son du rush, vitesses 0,25× à 1× (`player_ui.py`).
+- Durée moyenne d'un plan : `-l/--shot-length`, champ du lanceur, « Redécouper » dans l'aperçu ; enregistrée dans le projet.
+
+### Corrigé
+- « Annuler » n'est plus poussé hors de la fenêtre de préparation pendant l'analyse des vidéos.
+- « Annuler » dans l'aperçu demande confirmation quand des réglages seraient perdus.
+- « Garder » sur un plan déjà gardé ne remet plus ses réglages à zéro.
+- La fenêtre de préparation s'affiche aussi pendant la réanalyse (morceau ajouté, redécoupage).
+
+- Spécification : [version 1.6.0](docs/spec-v1.6.0.md), note de tâche [v1.6.0](docs/tasks/v1.6.0.md), note de release [v1.6.0](docs/releases/v1.6.0.md).
+
 ## [1.5.2]
 
 Hotfix développé hors ACP : à vérifier.
