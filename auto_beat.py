@@ -10,6 +10,7 @@ import subprocess
 import sys
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 import xml.etree.ElementTree as ET
 from xml.dom import minidom
 import cv2
@@ -189,7 +190,7 @@ def chronological_key(path):
     return (not date, date, gopro_sort_key(path))
 
 def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, previous_end,
-              allow_fallback=True):
+              allow_fallback=True, rejected=None):
     """Picks the (video index, start in seconds) of one shot inside its slice.
 
     The shot is drawn among the action moments of the slice (random.choice).
@@ -198,6 +199,9 @@ def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, p
     covering video and clamped to the source bounds. With
     allow_fallback=False, returns None when no action moment fits: the
     fill mode (D15) leaves the slot excluded instead of forcing a shot.
+    `rejected` is a set of (video index, start) excerpts the user excluded:
+    they are never drawn as action moments; with none left and
+    allow_fallback=False the result is None. The fallback branch ignores it.
     """
     slice_length = total / slice_count
     a, b = slice_index * slice_length, (slice_index + 1) * slice_length
@@ -207,6 +211,7 @@ def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, p
         for t in item["action"]
         if max(a, previous_end) <= starts[idx] + t < b
         and t + shot_duration < item["duration"] - 0.5
+        and (idx, t) not in (rejected or ())
     ]
     if candidates:
         return random.choice(candidates)
@@ -247,17 +252,20 @@ def compute_shots(catalog, shot_durations):
         previous_end = starts[idx] + t + shot_duration
     return shots
 
-def reroll_shot(catalog, shot_durations, shots, index):
-    """Draws a new (video index, start in seconds) for shot `index`, in its own slice."""
+def reroll_shot(catalog, shot_durations, shots, index, rejected=None):
+    """Draws a new (video index, start in seconds) for shot `index`, in its own slice.
+
+    `rejected` is the set of excluded (video index, start) excerpts, see pick_shot.
+    """
     starts, total = catalog_layout(catalog)
     previous_end = 0.0
     if index > 0:
         idx, t = shots[index - 1]
         previous_end = starts[idx] + t + shot_durations[index - 1]
     return pick_shot(catalog, starts, total, index, len(shot_durations),
-                     shot_durations[index], previous_end)
+                     shot_durations[index], previous_end, rejected=rejected)
 
-def fill_shots(catalog, shot_durations, shots, song_duration):
+def fill_shots(catalog, shot_durations, shots, song_duration, rejected=None):
     """D15 / F9 fill mode: draws only the excluded (None) slots.
 
     Kept shots and duration overrides are left untouched (D4 unchanged).
@@ -266,9 +274,12 @@ def fill_shots(catalog, shot_durations, shots, song_duration):
     MIN_DURATION. Deterministic stopping rule: stop when the kept coverage
     reaches the song length, otherwise after the first full pass that fills
     no slot. Best-effort: filling is never guaranteed.
+    `rejected` is a per-slot list of sets of excluded (video index, start)
+    excerpts; None or a list shorter than the shots means no exclusion.
     """
     starts, total = catalog_layout(catalog)
     shots = list(shots)
+    rejected = rejected or []
     while True:
         covered = sum(duration for duration, shot in zip(shot_durations, shots)
                       if shot is not None)
@@ -284,7 +295,8 @@ def fill_shots(catalog, shot_durations, shots, song_duration):
                     previous_end = starts[shots[j][0]] + shots[j][1] + shot_durations[j]
                     break
             draw = pick_shot(catalog, starts, total, index, len(shot_durations),
-                             shot_durations[index], previous_end, allow_fallback=False)
+                             shot_durations[index], previous_end, allow_fallback=False,
+                             rejected=rejected[index] if index < len(rejected) else None)
             if draw is not None:
                 shots[index] = draw
                 filled += 1
@@ -594,6 +606,48 @@ def load_preview():
         return None
     return preview_ui if preview_ui.display_available() else None
 
+def load_progress():
+    """Opens the preparation window lazily, so that tkinter is only needed with --preview.
+
+    Returns a progress_ui.ProgressWindow, or None when the module, tkinter or a display is unavailable.
+    """
+    try:
+        import progress_ui
+    except ImportError:
+        return None
+    return progress_ui.open_progress()
+
+def _collect(futures, videos, progress=None):
+    """Gathers the video analyses in submission order, logging each one.
+
+    Without `progress` it blocks on each result as before. With it, the window is
+    pumped every 0.05 s while waiting, and its counter follows the analyses.
+
+    Returns the list of analyses. Raises KeyboardInterrupt when the user cancels in
+    the window, so that the caller's interruption path handles both kinds of stop.
+    """
+    analyses = []
+    for v, future in zip(videos, futures):
+        while True:
+            if progress is None:
+                result = future.result()
+                break
+            try:
+                result = future.result(timeout=0.05)
+                break
+            except FutureTimeoutError:
+                progress.pump()
+                if progress.cancelled:
+                    raise KeyboardInterrupt
+        analyses.append(result)
+        print(f"Action analyzed ({len(analyses)}/{len(videos)}): {os.path.basename(v)}"
+              f"  [{creation_date(v)[:19] or 'no date'}]")
+        if progress is not None:
+            progress.set_progress(len(analyses), len(videos), os.path.basename(v))
+            if progress.cancelled:
+                raise KeyboardInterrupt
+    return analyses
+
 def load_launcher():
     """Imports the launcher window lazily, so that tkinter is only needed with no argument.
 
@@ -680,59 +734,69 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resu
         random.seed(seed)
         print(f"Seed: {seed}")
 
-    cuts, audio_duration, beat_times = analyze_beats(music_path, BEATS_PER_SHOT, with_beat_times=True)
-    if preview and len(cuts) < 2:
-        print("No shot detected: the music is too short.")
-        return 1
-    print(f"{len(cuts)-1} rhythmic shots detected over {audio_duration:.1f}s.")
-
-    catalog = []
-    print(f"Analyzing the action in {len(videos)} videos...")
-    pool = ThreadPoolExecutor(max_workers=PARALLEL_ANALYSES)
-    futures = [pool.submit(find_action_moments, v) for v in videos]
-    analyses = []
+    progress = load_progress() if preview else None
     try:
-        # .result() in submission order: the log follows the order of the videos
-        for v, future in zip(videos, futures):
-            analyses.append(future.result())
-            print(f"Action analyzed ({len(analyses)}/{len(videos)}): {os.path.basename(v)}"
-                  f"  [{creation_date(v)[:19] or 'no date'}]")
-    except KeyboardInterrupt:
-        for future in futures:
-            future.cancel()  # belt-and-braces for Python < 3.9 (no cancel_futures)
-        print("Analysis interrupted: no project written.")
-        return 130
-    finally:
-        # Never wait here: on Ctrl+C a worker can stay blocked in a native decode,
-        # and shutdown(wait=True) would hang until every worker finishes.
-        pool.shutdown(wait=False, cancel_futures=True)
-    for v, (duration, action_times) in zip(videos, analyses):
-        if duration > 3.0:
-            catalog.append({"path": os.path.abspath(v), "duration": duration, "action": action_times})
-    if preview and not catalog:
-        print("No usable video: every video is 3.0s or shorter.")
-        return 1
+        if progress:
+            progress.set_stage("Analyse de la musique")
+        cuts, audio_duration, beat_times = analyze_beats(music_path, BEATS_PER_SHOT, with_beat_times=True)
+        if progress:
+            progress.set_stage("Détection des temps")
+        if preview and len(cuts) < 2:
+            print("No shot detected: the music is too short.")
+            return 1
+        print(f"{len(cuts)-1} rhythmic shots detected over {audio_duration:.1f}s.")
 
-    transitions = choose_transitions(music_path, cuts) if TRANSITIONS else []
-    # MD-4: a resumed project restores its shots (kept/excluded, duration
-    # overrides); the cuts and transitions above are recomputed, never parsed.
-    resumed_shots = None
-    if resume is not None:
+        catalog = []
+        print(f"Analyzing the action in {len(videos)} videos...")
+        pool = ThreadPoolExecutor(max_workers=PARALLEL_ANALYSES)
+        if progress:
+            progress.set_stage("Analyse des vidéos")
+        futures = [pool.submit(find_action_moments, v) for v in videos]
         try:
-            resumed_shots = project_io.shots_from_project(project_state, catalog, cuts, FPS)
-        except project_io.ProjectLoadError:
-            print(f"Cannot resume: '{resume}' is not a readable Kdenlive project.")
-            return soft_error
+            analyses = _collect(futures, videos, progress)
+        except KeyboardInterrupt:
+            for future in futures:
+                future.cancel()  # belt-and-braces for Python < 3.9 (no cancel_futures)
+            print("Analysis interrupted: no project written.")
+            return 130
+        finally:
+            # Never wait here: on Ctrl+C a worker can stay blocked in a native decode,
+            # and shutdown(wait=True) would hang until every worker finishes.
+            pool.shutdown(wait=False, cancel_futures=True)
+        for v, (duration, action_times) in zip(videos, analyses):
+            if duration > 3.0:
+                catalog.append({"path": os.path.abspath(v), "duration": duration, "action": action_times})
+        if preview and not catalog:
+            print("No usable video: every video is 3.0s or shorter.")
+            return 1
+
+        if progress:
+            progress.set_stage("Choix des transitions")
+        transitions = choose_transitions(music_path, cuts) if TRANSITIONS else []
+        # MD-4: a resumed project restores its shots (kept/excluded, duration
+        # overrides); the cuts and transitions above are recomputed, never parsed.
+        resumed_shots = None
+        if resume is not None:
+            try:
+                resumed_shots = project_io.shots_from_project(project_state, catalog, cuts, FPS)
+            except project_io.ProjectLoadError:
+                print(f"Cannot resume: '{resume}' is not a readable Kdenlive project.")
+                return soft_error
+    finally:
+        # Closed before show_preview creates its own tk.Tk (one root at a time).
+        if progress:
+            progress.close()
     shots = resumed_shots
     if preview:
         durations = [(sec_to_frames(b) - sec_to_frames(a)) / FPS for a, b in zip(cuts, cuts[1:])]
 
-        def regenerate(current=None, mode="all"):
+        def regenerate(current=None, mode="all", rejected=None):
             """D15: mode="all" recomputes every shot; mode="fill" (F9) draws
-            only the excluded (None) slots of `current`, kept shots untouched."""
+            only the excluded (None) slots of `current`, kept shots untouched and
+            the per-slot `rejected` excerpts never drawn again."""
             if mode == "fill":
                 base = current if current is not None else compute_shots(catalog, durations)
-                return fill_shots(catalog, durations, base, audio_duration)
+                return fill_shots(catalog, durations, base, audio_duration, rejected=rejected)
             return compute_shots(catalog, durations)
 
         while True:
