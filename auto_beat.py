@@ -73,7 +73,23 @@ def read_version(path=None):
 APP_VERSION = read_version()
 
 
-def analyze_beats(audio_path, beats_per_shot, with_beat_times=False):
+def cut_on_beats(beat_times, total_duration, shot_length):
+    """Cuts on the beats, as close as possible to shots of `shot_length` seconds on average."""
+    cuts = [0.0]
+    target = shot_length
+    while target < total_duration:
+        candidates = [float(t) for t in beat_times if t - cuts[-1] >= 0.8]
+        if not candidates:
+            break
+        cut = min(candidates, key=lambda t: abs(t - target))
+        cuts.append(cut)
+        while target <= cut + shot_length / 2:
+            target += shot_length
+    if total_duration - cuts[-1] > 1.0:
+        cuts.append(float(total_duration))
+    return cuts
+
+def analyze_beats(audio_path, beats_per_shot, with_beat_times=False, shot_length=None):
     """Detects the cuts of the music.
 
     Returns (cuts, total duration); with with_beat_times=True, returns
@@ -92,6 +108,8 @@ def analyze_beats(audio_path, beats_per_shot, with_beat_times=False):
             cuts.append(float(beat_times[i]))
     if total_duration - cuts[-1] > 1.0:
         cuts.append(float(total_duration))
+    if shot_length is not None:
+        cuts = cut_on_beats(beat_times, total_duration, shot_length)
     if with_beat_times:
         return cuts, total_duration, [float(t) for t in beat_times]
     return cuts, total_duration
@@ -351,7 +369,8 @@ def transition_slack(duration, outgoing, incoming):
                (outgoing["end"] - outgoing["start"]) // 3,
                (incoming["end"] - incoming["start"]) // 3)
 
-def write_project(output_path, music_path, catalog, cuts, audio_duration, transitions, shots=None):
+def write_project(output_path, music_path, catalog, cuts, audio_duration, transitions, shots=None,
+                  shot_length=None):
     """Writes a project in Kdenlive format (document 1.1): 1 video track, 1 music track.
 
     shots: one entry per cut interval, as returned by compute_shots when None.
@@ -538,7 +557,8 @@ def write_project(output_path, music_path, catalog, cuts, audio_duration, transi
 
     # Project bin: this is where Kdenlive reads the document version
     doc = "kdenlive:docproperties."
-    project_bin = playlist("main_bin", {
+    saved = {} if shot_length is None else {doc + "montage_beat_shot_length": f"{shot_length:.3f}"}
+    project_bin = playlist("main_bin", {**saved,
         "kdenlive:folder.-1.2": "Sequences", "kdenlive:sequenceFolder": 2,
         doc + "version": "1.1", doc + "uuid": sequence,
         doc + "documentid": int(time.time() * 1000), doc + "profile": "uhd_2160p_5994",
@@ -660,7 +680,8 @@ def load_launcher():
         return None
     return launcher_ui if launcher_ui.display_available() else None
 
-def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resume=None):
+def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resume=None,
+                     shot_length=None):
     """Builds the montage; returns the process exit code.
 
     Soft input errors exit with 0 as in v1.0.0, or 2 with preview.
@@ -721,6 +742,8 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resu
         if music_path is None:
             print("ffmpeg could not join the songs.")
             return soft_error
+    if shot_length is None and project_state is not None:
+        shot_length = getattr(project_state, "shot_length", None)  # same cuts as the saved project
     preview_ui = None
     if preview:
         if not shutil.which(FFMPEG):
@@ -739,7 +762,8 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resu
     try:
         if progress:
             progress.set_stage("Analyse de la musique")
-        cuts, audio_duration, beat_times = analyze_beats(music_path, BEATS_PER_SHOT, with_beat_times=True)
+        cuts, audio_duration, beat_times = analyze_beats(
+            music_path, BEATS_PER_SHOT, with_beat_times=True, shot_length=shot_length)
         if progress:
             progress.set_stage("Détection des temps")
         if preview and len(cuts) < 2:
@@ -808,17 +832,30 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resu
                 ffmpeg=FFMPEG, ffplay=FFPLAY,
                 initial=resumed_shots,  # D12/F8: a resumed project opens pre-filled
                 transitions=[(frames / FPS, wipe) for frames, wipe in transitions],
-                add_music=True)
-            if not isinstance(shots, str):
+                add_music=True,
+                shot_length=shot_length or audio_duration / max(1, len(cuts) - 1))
+            if isinstance(shots, float):  # preview_ui.ShotLength
+                shot_length, resumed_shots = float(shots), None
+            elif isinstance(shots, str):
+                joined = combine_music([music_path, shots], folder)
+                if joined is None:
+                    print("ffmpeg could not join the songs.")
+                    return soft_error
+                music_path, resumed_shots = joined, None
+            else:
                 break
-            joined = combine_music([music_path, shots], folder)
-            if joined is None:
-                print("ffmpeg could not join the songs.")
-                return soft_error
-            music_path, resumed_shots = joined, None
-            cuts, audio_duration, beat_times = analyze_beats(
-                music_path, BEATS_PER_SHOT, with_beat_times=True)
-            transitions = choose_transitions(music_path, cuts) if TRANSITIONS else []
+            progress = load_progress()
+            try:
+                if progress:
+                    progress.set_stage("Analyse de la musique")
+                cuts, audio_duration, beat_times = analyze_beats(
+                    music_path, BEATS_PER_SHOT, with_beat_times=True, shot_length=shot_length)
+                if progress:
+                    progress.set_stage("Choix des transitions")
+                transitions = choose_transitions(music_path, cuts) if TRANSITIONS else []
+            finally:
+                if progress:
+                    progress.close()
             durations = [(sec_to_frames(b) - sec_to_frames(a)) / FPS
                          for a, b in zip(cuts, cuts[1:])]
         if shots is None:  # Cancelled: nothing is written
@@ -828,7 +865,8 @@ def generate_kdenlive(folder, music, output=None, seed=None, preview=False, resu
     except ValueError as exc:
         print(str(exc))
         return soft_error
-    write_project(output_path, music_path, catalog, cuts, audio_duration, transitions, shots)
+    saved = {} if shot_length is None else {"shot_length": shot_length}
+    write_project(output_path, music_path, catalog, cuts, audio_duration, transitions, shots, **saved)
     print(f"\nDone! Open '{output_path}' in Kdenlive.")
     return 0
 
@@ -840,6 +878,16 @@ class Songs(argparse.Action):
         if current is not self.default:
             value = (current if isinstance(current, list) else [current]) + [value]
         setattr(namespace, self.dest, value)
+
+def shot_length_arg(text):
+    """-l value: a number of seconds between 0.8 and 30."""
+    try:
+        value = float(text.replace(",", "."))
+    except ValueError:
+        value = 0.0
+    if not 0.8 <= value <= 30.0:
+        raise argparse.ArgumentTypeError("expected a number of seconds between 0.8 and 30")
+    return value
 
 def build_parser():
     parser = argparse.ArgumentParser(description="GoPro montage cut on the beat, for Kdenlive.")
@@ -862,6 +910,9 @@ def build_parser():
     parser.add_argument("-r", "--resume", metavar="PROJECT",
                         help="resume from an existing Kdenlive project (read-only), "
                              "then write a new versioned project")
+    parser.add_argument("-l", "--shot-length", type=shot_length_arg, metavar="SECONDS",
+                        help="average shot length, 0.8 to 30 seconds: shorter shots make more "
+                             f"excerpts (default: {BEATS_PER_SHOT} beats per shot)")
     # MD-24: -v/--version prints one line and exits 0 before anything else runs
     parser.add_argument("-v", "--version", action="version",
                         version=f"montage_beat {APP_VERSION}",
@@ -878,8 +929,10 @@ def run_from_launcher():
     config = launcher.show_launcher()
     if config is None:  # Annuler, Escape or window close: nothing is written
         return 0
+    length = getattr(config, "shot_length", None)
+    options = {} if length is None else {"shot_length": length}
     return generate_kdenlive(config.folder, config.music, None, config.seed, config.preview,
-                             resume=config.resume)
+                             resume=config.resume, **options)
 
 def main():
     if len(sys.argv) == 1:
@@ -888,8 +941,10 @@ def main():
     else:
         # Any explicit argument keeps the v1.1.1 CLI behavior; the launcher never opens
         args = build_parser().parse_args()
+        length = getattr(args, "shot_length", None)
+        options = {} if length is None else {"shot_length": length}
         code = generate_kdenlive(args.dir, args.music, args.output, args.seed, args.preview,
-                                 resume=args.resume)
+                                 resume=args.resume, **options)
     if code == 130:
         # Flush everything, then exit at once: a worker thread still blocked in a
         # native decode would otherwise delay a plain sys.exit.

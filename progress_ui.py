@@ -138,6 +138,9 @@ class ProgressWindow:
             self.step_var.set(step_text(max(self._step, 1), detail))
         self.bar.pack(fill="x", pady=(PADDING, 0), before=self.cancel_button)
         self.counter.pack(anchor="w", before=self.cancel_button)
+        # the window grows with them, so that « Annuler » is never pushed out
+        self.root.update_idletasks()
+        self.root.geometry(f"{WINDOW_WIDTH}x{self.root.winfo_reqheight()}")
         self.pump()
 
     def cancel(self, _event: object = None) -> None:

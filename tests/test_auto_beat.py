@@ -606,13 +606,13 @@ def run_cli_script(tmp_path, *argv, code=None):
     return subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=project_root)
 
 
-def test_help_census_lists_exactly_the_eight_pinned_options(tmp_path):
+def test_help_census_lists_exactly_the_nine_pinned_options(tmp_path):
     res = run_cli_script(tmp_path, "--help")
     assert res.returncode == 0
     flat = " ".join(res.stdout.split())  # the usage line may wrap at the terminal width
     assert ("usage: auto_beat.py [-h] [-d DIR] [-m MUSIC] [-o OUTPUT] "
-            "[--seed SEED] [-p] [-r PROJECT] [-v]") in flat
-    assert len(auto_beat.build_parser()._actions) == 8  # AC-13/AC-18: -h plus 7 pinned options
+            "[--seed SEED] [-p] [-r PROJECT] [-l SECONDS] [-v]") in flat
+    assert len(auto_beat.build_parser()._actions) == 9  # -h plus 8 options (-l since v1.6.0)
 
 
 def test_seed_not_an_int_and_unknown_option_exit_2(tmp_path):

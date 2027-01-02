@@ -36,7 +36,10 @@ RESUME_NOTE = "repris du projet"  # appended to the folder/music captions on a v
 
 RANDOM_MODE, SEED_MODE = "random", "seed"
 POLL_MS = 50  # UI-thread polling interval for the folder-check job
-TAB_SLOTS = 13  # authored Tab order: 10 field widgets + Lancer + Annuler + À propos
+LENGTH_GROUP = "Durée moyenne d'un plan (s)"
+LENGTH_HINT = "vide = 4 temps de la musique ; plus court = plus d'extraits"
+LENGTH_INVALID = "⚠ Durée moyenne : un nombre entre 0,8 et 30, ou vide."
+TAB_SLOTS = 14
 
 VIDEO_EXTENSIONS = frozenset(
     {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".mpg", ".mpeg", ".webm", ".ts"})
@@ -222,10 +225,22 @@ class LauncherConfig:
     resume: str | None     # existing .kdenlive project to resume, or None
     seed: int | None       # integer seed, or None for a random draw
     preview: bool          # open the preview window before writing
+    shot_length: float | None = None  # average shot length in seconds, None: 4 beats
+
+
+def parse_shot_length(text):
+    """None for an empty field, the seconds when within 0.8 to 30, else False."""
+    if not text.strip():
+        return None
+    try:
+        value = float(text.strip().replace(",", "."))
+    except ValueError:
+        return False
+    return value if 0.8 <= value <= 30.0 else False
 
 
 def census_ok(window):
-    """True when every authored control of the launcher window is alive (13 tab slots)."""
+    """True when every authored control of the launcher window is alive (14 tab slots)."""
     return (len(window.tab_order) == TAB_SLOTS
             and all(widget is not None for widget in window.tab_order))
 
@@ -255,7 +270,9 @@ class LauncherWindow:
             value=SEED_MODE if defaults.seed is not None else RANDOM_MODE)
         self.seed_var = tk.StringVar(value="" if defaults.seed is None else str(defaults.seed))
         self.preview_var = tk.BooleanVar(value=defaults.preview)
-        self.tab_order = []  # focusable widgets, in authored Tab order (13 slots)
+        self.length_var = tk.StringVar(value="" if defaults.shot_length is None
+                                       else str(defaults.shot_length))
+        self.tab_order = []  # focusable widgets, in authored Tab order (14 slots)
         self.build_form()
         self.apply_resume()
         if self._resume_state is None and self.folder_var.get():
@@ -303,6 +320,16 @@ class LauncherWindow:
         self.seed_entry.bind("<KeyRelease>", lambda _event: self.refresh())
         ttk.Label(draw_group, text=SEED_LABEL).pack(side="left", padx=2)
 
+        length_group = ttk.LabelFrame(form, text=LENGTH_GROUP, relief="groove", padding=6)
+        length_group.pack(fill="x", pady=4)
+        self.length_box = ttk.Spinbox(length_group, from_=0.8, to=30, increment=0.5, width=6,
+                                      textvariable=self.length_var)
+        # typing and arrows alike: the error shows and clears as the value changes
+        self.length_box.bind("<KeyRelease>", lambda _event: self.refresh())
+        self.length_box.configure(command=self.refresh)
+        self.length_box.pack(side="left")
+        ttk.Label(length_group, text=LENGTH_HINT).pack(side="left", padx=8)
+
         preview_group = ttk.LabelFrame(form, text=PREVIEW_GROUP, relief="groove", padding=6)
         preview_group.pack(fill="x", pady=4)
         self.preview_check = ttk.Checkbutton(preview_group, text=PREVIEW_LABEL,
@@ -328,7 +355,7 @@ class LauncherWindow:
                           self.music_entry, self.music_browse,
                           self.resume_entry, self.resume_browse,
                           self.random_radio, self.seed_radio, self.seed_entry,
-                          self.preview_check,
+                          self.length_box, self.preview_check,
                           self.launch_button, self.cancel_button, self.about_button]
 
     # ---- browse handlers --------------------------------------------------
@@ -420,8 +447,9 @@ class LauncherWindow:
             self.status.configure(text=note)  # L13 surfaced as text
         else:
             self.status.configure(text=state_for(blocker, self._launching, resume=resume_active))
-        self.reason.configure(text=blocker or "")
-        if blocker is None and not self._closed:
+        length_error = parse_shot_length(self.length_var.get()) is False
+        self.reason.configure(text=blocker or (LENGTH_INVALID if length_error else ""))
+        if blocker is None and not length_error and not self._closed:
             self.launch_button.state(["!disabled"])
         else:
             self.launch_button.state(["disabled"])
@@ -435,6 +463,10 @@ class LauncherWindow:
         """« Lancer »: builds the LauncherConfig from the fields; does nothing when blocked."""
         if self.current_blocker() is not None or self._closed:
             return
+        shot_length = parse_shot_length(self.length_var.get())
+        if shot_length is False:
+            self.refresh()
+            return
         self._launching = True
         resume = self.resume_var.get().strip()
         if load_resume(resume) is not None:
@@ -444,6 +476,7 @@ class LauncherWindow:
         else:
             folder, music = self.folder_var.get().strip(), self.music_var.get().strip()
         self.result = LauncherConfig(
+            shot_length=shot_length,
             folder=folder,
             music=music,
             resume=resume or None,
