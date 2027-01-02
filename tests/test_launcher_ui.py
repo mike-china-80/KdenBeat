@@ -321,7 +321,7 @@ def test_P4_5_states_census_is_fourteen_and_reasons_eight_distinct_french_texts(
 
 # ---- window construction: census, tab order, defaults --------------------
 
-def test_control_census_five_groups_plus_launch_cancel():
+def test_control_census_five_groups_plus_launch_cancel_about():
     window, _, _ = make_window()
     group_texts = [c.kwargs.get("text") for c in window.mock_ttk.LabelFrame.call_args_list]
     assert group_texts == [launcher_ui.FOLDER_GROUP, launcher_ui.MUSIC_GROUP,
@@ -329,19 +329,49 @@ def test_control_census_five_groups_plus_launch_cancel():
                            launcher_ui.PREVIEW_GROUP]
     button_texts = [c.kwargs.get("text") for c in window.mock_ttk.Button.call_args_list]
     assert button_texts == [launcher_ui.BROWSE, launcher_ui.BROWSE, launcher_ui.BROWSE,
-                             launcher_ui.LAUNCH, launcher_ui.CANCEL]
+                             launcher_ui.LAUNCH, launcher_ui.CANCEL, launcher_ui.ABOUT]
     assert launcher_ui.census_ok(window)
 
 
-def test_authored_tab_order_has_twelve_slots():
+def test_authored_tab_order_has_thirteen_slots():
     window, _, _ = make_window()
     assert window.tab_order == [window.folder_entry, window.folder_browse,
                                 window.music_entry, window.music_browse,
                                 window.resume_entry, window.resume_browse,
                                 window.random_radio, window.seed_radio, window.seed_entry,
                                 window.preview_check,
-                                window.launch_button, window.cancel_button]
-    assert len(window.tab_order) == launcher_ui.TAB_SLOTS == 12
+                                window.launch_button, window.cancel_button, window.about_button]
+    assert len(window.tab_order) == launcher_ui.TAB_SLOTS == 13
+
+
+# ---- P2-about-gui: « À propos » (MD-25) ------------------------------------
+
+def test_about_button_shows_version_dialog_once_with_exact_title_and_body():
+    window, root, _ = make_window()
+    fake_auto_beat = mock.MagicMock()
+    fake_auto_beat.read_version.return_value = "v9.9.9"
+    with mock.patch.dict(sys.modules, {"auto_beat": fake_auto_beat}), \
+         mock.patch.object(launcher_ui, "messagebox") as messagebox_mock:
+        window.about()
+    messagebox_mock.showinfo.assert_called_once_with(
+        launcher_ui.ABOUT_TITLE, "montage_beat\nVersion : v9.9.9", parent=root)
+    assert launcher_ui.ABOUT == "À propos"
+    assert launcher_ui.ABOUT_TITLE == "À propos de montage_beat"
+
+
+def test_about_body_contains_the_version_file_string():
+    window, root, _ = make_window()
+    version_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                 "VERSION")
+    with open(version_path, encoding="utf-8") as handle:
+        version = handle.read().strip()
+    fake_auto_beat = mock.MagicMock()
+    fake_auto_beat.read_version.return_value = version
+    with mock.patch.dict(sys.modules, {"auto_beat": fake_auto_beat}), \
+         mock.patch.object(launcher_ui, "messagebox") as messagebox_mock:
+        window.about()
+    messagebox_mock.showinfo.assert_called_once_with(
+        launcher_ui.ABOUT_TITLE, f"montage_beat\nVersion : {version}", parent=root)
 
 
 def test_census_turns_red_on_a_planted_dead_control():
