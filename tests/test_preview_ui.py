@@ -970,3 +970,164 @@ def test_direction_buttons_have_explicit_tooltip_text(tmp_path):
     texts = [call.args[1] for call in tooltip.call_args_list]
     assert any("avant" in text.lower() for text in texts)   # AC-UI-14
     assert any("après" in text.lower() for text in texts)
+
+
+# ---- P2-about-gui: « À propos » in the preview action bar (MD-25) ----------
+
+def test_action_bar_has_about_button_appended_after_annuler(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    texts = [c.kwargs.get("text") for c in window.mock_ttk.Button.call_args_list]
+    assert texts.count(preview_ui.ABOUT) == 1
+    assert texts.count("Annuler") == 1  # unchanged
+    assert preview_ui.ABOUT == "À propos"
+    # appended last in the authored tab order, after « Annuler »
+    assert window.tab_order[-1] is window.about_button
+
+
+def test_about_shows_version_dialog_once_with_exact_title_and_body(tmp_path):
+    window, root, _ = make_window(tmp_path)
+    fake_auto_beat = mock.MagicMock()
+    fake_auto_beat.read_version.return_value = "v9.9.9"
+    with mock.patch.dict(sys.modules, {"auto_beat": fake_auto_beat}), \
+         mock.patch.object(preview_ui, "messagebox") as messagebox_mock:
+        window.about()
+    messagebox_mock.showinfo.assert_called_once_with(
+        preview_ui.ABOUT_TITLE, "montage_beat\nVersion : v9.9.9", parent=root)
+    assert preview_ui.ABOUT_TITLE == "À propos de montage_beat"
+
+
+def test_about_body_contains_the_version_file_string(tmp_path):
+    window, root, _ = make_window(tmp_path)
+    version_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                 "VERSION")
+    with open(version_path, encoding="utf-8") as handle:
+        version = handle.read().strip()
+    fake_auto_beat = mock.MagicMock()
+    fake_auto_beat.read_version.return_value = version
+    with mock.patch.dict(sys.modules, {"auto_beat": fake_auto_beat}), \
+         mock.patch.object(preview_ui, "messagebox") as messagebox_mock:
+        window.about()
+    messagebox_mock.showinfo.assert_called_once_with(
+        preview_ui.ABOUT_TITLE, f"montage_beat\nVersion : {version}", parent=root)
+
+
+def test_about_click_stops_playback(tmp_path):
+    window, _, _ = make_window(tmp_path)
+    window.players[0] = running_process()
+    window.playing = 0
+    with mock.patch.dict(sys.modules, {"auto_beat": mock.MagicMock()}), \
+         mock.patch.object(preview_ui, "messagebox"):
+        window.about()
+    assert window.playing is None
+    assert window.players == {}
+
+
+# ---- P3-no-absorb-reset: 3 successive exclusions no longer absorb/reset (MD-26, AC-38/D24 amended) ----
+
+def test_absorb_constants_and_exclusion_counter_are_gone(tmp_path):
+    assert not hasattr(preview_ui, "MAX_EXCLUSIONS")
+    assert not hasattr(preview_ui, "ABSORBED")
+    window, _, _ = make_window(tmp_path)
+    assert not hasattr(window, "exclusions")
+
+
+def test_exclude_same_slot_three_and_four_times_never_absorbs(tmp_path):
+    window, _, _ = make_window(tmp_path)  # default fill stub fills nothing: the slot stays excluded
+    with mock.patch.object(window, "absorb") as absorb_mock:
+        for _ in range(4):  # 3rd and 4th exclusion of the same slot
+            window.exclude(0)
+        absorb_mock.assert_not_called()  # the 3rd exclusion no longer drops the slot
+    assert window.kept[0] is False  # still excluded after 3 (and 4) exclusions
+    # fill_excluded ran on every exclusion
+    assert [c["mode"] for c in window.regenerate_calls] == ["fill"] * 4
+    texts = [c.kwargs.get("text") for c in window.fill_status.configure.call_args_list]
+    assert not any(t and "Retiré" in t for t in texts)  # ABSORBED is never shown
+    assert window.durations[1] == 3.0  # the previous shot was never lengthened over the slot
+    window.keep(0)
+    assert window.kept[0] is True
+    assert not hasattr(window, "exclusions")  # the counter is not recreated by keep()
+
+
+def test_reexclude_refilled_slot_repeatedly_never_absorbs(tmp_path):
+    draws = iter([[(0, 0.5), (1, 2.0)]] * 4)  # the fill always re-draws the slot
+
+    def regen(current=None, mode="all"):
+        if mode == "fill":
+            return next(draws)
+        return [(0, 0.0), (1, 2.0)]
+
+    window, _, _ = make_window(tmp_path, regenerate=regen)
+    with mock.patch.object(window, "absorb") as absorb_mock:
+        for _ in range(4):
+            window.exclude(0)
+        absorb_mock.assert_not_called()
+    assert window.kept == [True, True]  # the last fill re-drew the slot: still excludable
+    assert window.shots[0] == (0, 0.5)
+    assert [c["mode"] for c in window.regenerate_calls] == ["fill"] * 4
+    texts = [c.kwargs.get("text") for c in window.fill_status.configure.call_args_list]
+    assert not any(t and "Retiré" in t for t in texts)
+
+
+# ---- P4-no-gap-reallocation: MD-27 « Confirmer » 2-choice dialog, no holes written ----
+
+def holed_window(tmp_path):
+    """A window with a remaining hole: slot 0 shortened to 1.0 s (coverage 4.0 < 5.0)."""
+    return make_window(tmp_path, shots=[(0, 0.0, 1.0), (1, 2.0)])
+
+
+def test_p4_holes_question_is_two_choices_without_write_with_holes():
+    assert "écrire avec les trous" not in preview_ui.HOLES_QUESTION
+    assert "combler puis écrire" in preview_ui.HOLES_QUESTION
+    assert preview_ui.IMPOSSIBLE_COVERAGE.startswith(
+        "Couverture impossible : {hole:.1f} s restent sans plan")
+
+
+def test_p4_ask_confirm_annuler_default_blocks_without_writing(tmp_path):
+    window, root, _ = holed_window(tmp_path)
+    hole = 5.0 - window.kept_coverage()
+    assert hole > preview_ui.HOLE_TOLERANCE
+    with mock.patch.object(preview_ui, "messagebox") as messagebox_mock:
+        messagebox_mock.askokcancel.return_value = False  # Annuler (the default choice)
+        window.ask_confirm()
+        messagebox_mock.askokcancel.assert_called_once_with(
+            "Trous dans le montage", preview_ui.HOLES_QUESTION.format(hole=hole),
+            default="cancel", parent=root)
+        messagebox_mock.askyesnocancel.assert_not_called()  # the 3-choice dialog is gone
+        messagebox_mock.showwarning.assert_not_called()
+    assert window.result is None and window._closed is False  # Confirmer blocked
+
+
+def test_p4_ask_confirm_combler_puis_ecrire_fills_then_writes(tmp_path):
+    window, root, _ = holed_window(tmp_path)
+    with mock.patch.object(preview_ui, "messagebox") as messagebox_mock:
+        messagebox_mock.askokcancel.return_value = True  # OK: combler puis écrire
+        window.ask_confirm()
+        messagebox_mock.askokcancel.assert_called_once()
+        messagebox_mock.showwarning.assert_not_called()  # coverage reached the song
+    assert window.kept_coverage() >= 5.0 - 1e-9
+    assert window.result == [(0, 0.0, 2.0), (1, 2.0, 3.0)]  # holes filled, then written
+    assert window._closed is True
+
+
+def test_p4_ask_confirm_impossible_coverage_blocks_confirmer(tmp_path):
+    window, root, _ = holed_window(tmp_path)
+    window.catalog = [dict(item, duration=1.0) for item in CATALOG]  # footage too short
+    with mock.patch.object(preview_ui, "messagebox") as messagebox_mock:
+        messagebox_mock.askokcancel.return_value = True
+        window.ask_confirm()
+        hole = 5.0 - window.kept_coverage()
+        assert hole > preview_ui.HOLE_TOLERANCE  # the fill could not cover the song
+        messagebox_mock.showwarning.assert_called_once_with(
+            "Couverture impossible", preview_ui.IMPOSSIBLE_COVERAGE.format(hole=hole),
+            parent=root)
+    assert window.result is None and window._closed is False  # Confirmer blocked
+
+
+def test_p4_ask_confirm_without_hole_writes_directly_no_dialog(tmp_path):
+    window, _, _ = make_window(tmp_path)  # coverage == song: no hole
+    with mock.patch.object(preview_ui, "messagebox") as messagebox_mock:
+        window.ask_confirm()
+        messagebox_mock.askokcancel.assert_not_called()
+        messagebox_mock.showwarning.assert_not_called()
+    assert window.result == [(0, 0.0, 2.0), (1, 2.0, 3.0)]
+    assert window._closed is True

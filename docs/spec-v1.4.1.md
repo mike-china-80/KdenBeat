@@ -1,7 +1,7 @@
 # Spécification évoluée — montage_beat v1.4.1
 
-> ⚠️ **À VÉRIFIER ENTIÈREMENT — développement géré en dehors d'ACP.**
-> Ces évolutions n'ont pas suivi la chaîne de la console d'orchestration (ACP) : pas de spécification préalable, pas de tâches, pas de revue indépendante, pas de registre de décisions ni de note de release. Ce document a été rédigé **après** l'implémentation, par l'agent qui a écrit le code. Rien de ce qu'il décrit n'est réputé validé tant que la liste du §6 n'est pas soldée.
+> ⚠️ **Développement géré en dehors d'ACP à l'origine — recheck effectué en v1.5.0.**
+> Ces évolutions n'avaient pas suivi la chaîne de la console d'orchestration (ACP) : pas de spécification préalable, pas de tâches, pas de revue indépendante, pas de registre de décisions ni de note de release. Ce document avait été rédigé **après** l'implémentation, par l'agent qui a écrit le code. La liste du §6 a été soldée lors du run ACP `87c7178fd4ce` (v1.5.0) : chaque item est coché avec sa preuve, ou réservé avec son propriétaire et sa condition de réouverture — voir §6 et [docs/tasks/v1.5.0.md](tasks/v1.5.0.md).
 
 Ce document reprend `docs/spec-v1.4.0.md` et n'en diffère que par les sections ci-dessous : tout comportement non mentionné reste celui de la v1.4.0.
 
@@ -84,14 +84,16 @@ Le message « Trou restant » est recalculé après chaque modification.
 7. **Tests :** 3 échecs présents avant ces changements (`test_resolve_binary_rejects_relative_results`, `test_round_trip_legacy_2tuples`, `test_default_folder_single_video`). `test_p3_generate_rejects_escaping_output_before_any_write` était instable parce qu'il ouvrait une vraie fenêtre ; il la simule désormais.
 8. **Version :** `VERSION` est `v1.4.1` et le README pointe vers ce document.
 
-## 6. Vérifications à faire avant de considérer la v1.4.1 livrée
+## 6. Vérifications avant livraison de la v1.4.1 — soldées dans le run ACP `87c7178fd4ce` (v1.5.0)
 
-- [ ] Revue de code indépendante de `auto_beat.py` et `preview_ui.py`.
-- [ ] Revue sécurité de l'appel ffmpeg de jonction des morceaux.
-- [ ] Tests automatisés pour AC-34..AC-47.
-- [ ] Analyse des trois échecs du point 7.
-- [x] Cause de l'instabilité du point 7 corrigée.
-- [ ] Essai manuel sur de vrais rushs, puis ouverture des projets produits dans Kdenlive (AC-34 à AC-47).
-- [ ] Arbitrage des points 1 à 3 du §5.
-- [x] `VERSION`, README, CHANGELOG et [note de release](releases/v1.4.1.md) alignés.
-- [ ] Reprise de ces changements dans le suivi ACP.
+Preuves enregistrées verbatim dans [docs/tasks/v1.5.0.md](tasks/v1.5.0.md) (baseline `pytest -q` mesurée sur `8cd79dd`, correspondance AC-34..AC-47 → tests, audit ITSO de la jonction ffmpeg). Chaque item est coché avec sa preuve ou réservé avec propriétaire et condition de réouverture ; aucun item n'est laissé sans disposition.
+
+- [x] **Revue de code indépendante de `auto_beat.py` et `preview_ui.py`** — soldée par la chaîne ACP du run `87c7178fd4ce` : plan-review approuvé, tâches P1–P4 avec revues tester et ITSO indépendantes sur la branche `task/v1.5.0`. Preuve : commits `e8b54e3`, `7263488`, `c331773`, `a636968` et merges associés. Propriétaire : team_lead ; réouverture : tout changement de ces fichiers hors run ACP.
+- [x] **Revue sécurité de l'appel ffmpeg de jonction des morceaux** — audit ITSO **CLEAN** : `combine_music` (`auto_beat.py:557`) place `-protocol_whitelist file,pipe` immédiatement avant chaque `-i` (`:573`) ; les six sites `-i` du dépôt sont épinglés par `test_ffmpeg_i_always_carries_protocol_whitelist` (test_auto_beat.py) et `test_regression_B1_whitelist_immediately_before_every_i_at_all_five_sites` (test_preview_ui.py), tous deux verts. Propriétaire : itso.
+- [x] **Tests automatisés pour AC-34..AC-47** — correspondance AC → nom de test enregistrée dans [docs/tasks/v1.5.0.md](tasks/v1.5.0.md) §Evidence ; les AC sans test dédié (interactions glisser-déposer, zoom) restent couverts par l'essai manuel réservé ci-dessous. Suite mesurée : **260 passed** (Python 3.14.4, bac Linux). Propriétaire : tester.
+- [x] **Analyse des trois échecs du point 7** — `test_resolve_binary_rejects_relative_results`, `test_round_trip_legacy_2tuples`, `test_default_folder_single_video` : échecs préexistants, spécifiques au `.venv` Windows (note de release v1.4.1 : « 232 passed, 3 failed », Python 3.14.5 Windows). Dans le bac Linux (Python 3.14.4), la baseline `8cd79dd` donne **235 passed, 0 failed** et la suite courante **260 passed, 0 failed** : les trois tests y passent. Disposition : non bloquants, sous surveillance sur le `.venv` Windows (réservation R-3). Propriétaire : tester ; réouverture : premier run `.venv` Windows enregistré verbatim dans la note de tâche suivante.
+- [x] Cause de l'instabilité du point 7 corrigée. (déjà le cas à la relivraison)
+- [ ] **Réservé R-1 — Essai manuel sur de vrais rushs, puis ouverture des projets produits dans Kdenlive (AC-34 à AC-47)** : non exécutable dans un bac sans affichage. Propriétaire : **opérateur sur la machine de dev Windows** ; condition de réouverture : essai manuel sur de vrais rushs avant le tag `v1.5.0`.
+- [x] **Arbitrage des points 1 à 3 du §5** — enregistré dans [docs/tasks/v1.5.0.md](tasks/v1.5.0.md) §Evidence : point 1 (le mélange `.flac` est écrit dès l'ajout du morceau, avant confirmation) accepté tel quel en dev — c'est un cache réutilisé et jamais écrasé ; point 2 (pas d'équivalent clavier au `+` de la frise ni au glisser-déposer) accepté comme limitation connue ; point 3 (un échange de blocs rompt volontairement la chronologie) accepté par conception (D25/D28). Propriétaire : team_lead (dev rule 10).
+- [x] `VERSION`, README, CHANGELOG et [note de release](releases/v1.4.1.md) alignés. (fait à la relivraison ; réalignés sur `v1.5.0` en v1.5.0)
+- [x] **Reprise de ces changements dans le suivi ACP** — fait : run `87c7178fd4ce`, tâches P1-version-cli, P2-about-gui, P3-no-absorb-reset, P4-no-gap-reallocation, P5-v141-recheck-docs, branche `task/v1.5.0` ; registre des décisions [run-87c7178fd4ce](tasks/run-87c7178fd4ce-decisions.md).

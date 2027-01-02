@@ -2,6 +2,23 @@
 
 Toutes les évolutions notables de montage_beat sont notées ici.
 
+## [1.5.0]
+
+### Ajouté
+- `-v`/`--version` : affiche `montage_beat v1.5.0` (version lue à l'exécution dans le fichier `VERSION`) sur une seule ligne de stdout et sort avec le code 0, avant tout autre traitement ; le census `--help` passe à **huit** options (AC-13/AC-18 amendés, MD-23/MD-24).
+- Bouton « À propos » dans le lanceur et dans l'aperçu, placé après « Annuler » : affiche la version lue dans `VERSION` (MD-25) ; l'ordre de tabulation du lanceur passe à 13 slots (D13 amendé).
+- Réallocation sans trou à l'exclusion d'un plan : le temps de l'emplacement exclu est recouvert par le plan placé précédent (ou le premier plan gardé est étiré jusqu'à la position 0), borné aux images de la source — aucun `<blank>` n'est écrit sur la piste V1 quand au moins un plan est gardé (MD-27, AC-44/AC-47).
+- « Confirmer » avec un trou restant propose désormais deux choix (combler puis écrire / Annuler, Annuler par défaut) ; si la couverture reste impossible, le message « Couverture impossible : … » s'affiche et l'écriture est bloquée (D31/AC-46 amendés).
+- Recheck de la v1.4.1 : la checklist §6 de la [spécification 1.4.1](docs/spec-v1.4.1.md) est soldée avec les preuves enregistrées (run 87c7178fd4ce, voir [docs/tasks/v1.5.0.md](docs/tasks/v1.5.0.md)).
+- Spécification : [version 1.5.0](docs/spec-v1.5.0.md) (delta sur la 1.4.1 ; D33–D36, AC-48..AC-52, MD-23..MD-27, SEC-8..SEC-10).
+- Documentation : note de tâche [v1.5.0](docs/tasks/v1.5.0.md) et note de release [v1.5.0](docs/releases/v1.5.0.md).
+
+### Corrigé
+- Trois exclusions successives d'un même emplacement ne déclenchent plus l'absorption du plan précédent ni la réinitialisation des exclusions : chaque exclusion marque le plan exclu et déclenche le remplissage automatique de l'emplacement (D24/AC-38 amendés, MD-26).
+
+### Modifié
+- `VERSION` passe à **v1.5.0** ; le README documente `-v`/`--version` et le bouton « À propos », et la version actuelle pointe vers la spécification 1.5.0.
+
 ## [1.4.1]
 
 > Développée en dehors d'ACP : vérifications à faire, voir [la spécification](docs/spec-v1.4.1.md), §6.

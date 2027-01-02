@@ -31,14 +31,16 @@ CONFIRM_TIMEOUT_MS = 5000     # seconds*1000: the confirm label reverts after 5 
 FILL_COMPLETED = "Complété : +{added} plan(s) — la sélection couvre toute la chanson ({song:.1f} s)."
 FILL_HOLE = "Trou restant : {hole:.1f} s — ajoutez des rushs ou gardez des plans plus longs."
 CLOSE_GAPS = "Combler les trous"
+ABOUT = "À propos"
+ABOUT_TITLE = "À propos de montage_beat"
 HOLES_QUESTION = ("Il reste {hole:.1f} s sans image (écran noir).\n\n"
-                  "Oui : combler puis écrire le projet.\nNon : écrire avec les trous.")
+                  "OK : combler puis écrire le projet.\nAnnuler : ne rien écrire.")
+IMPOSSIBLE_COVERAGE = ("Couverture impossible : {hole:.1f} s restent sans plan — "
+                       "ajoutez des rushs utilisables.")
 ADD_MUSIC = "Ajouter un morceau…"
 ADD_MUSIC_WARNING = ("Ajouter un morceau retire tous les plans sur la nouvelle durée : "
                      "vos réglages actuels seront perdus. Continuer ?")
 HOLE_TOLERANCE = 0.05     # seconds: a smaller gap is only rounding
-MAX_EXCLUSIONS = 3        # third exclusion of a slot: it is dropped, the previous shot covers it
-ABSORBED = "Retiré : le plan précédent est allongé."
 ZOOM_IN, ZOOM_OUT = "Zoom +", "Zoom −"
 ZOOM_STEP, ZOOM_MAX = 1.5, 20.0
 SHORT_SLOT = 1.0          # an empty slot shorter than this goes to the previous shot
@@ -227,7 +229,6 @@ class PreviewWindow:
         self.tab_order = []                   # focusable widgets, in authored Tab order
         self.zoom = 1.0                       # timeline zoom factor
         self.drag = None                      # slot pressed on the timeline
-        self.exclusions = [0] * len(shots)    # times each slot was excluded
         self.rejected = [set() for _ in shots]  # excerpts refused for each slot
         self.generation = 0                   # makes thumbnail names unique after a redraw
         self.pending_thumbnails = {}          # index -> (path, future), polled via root.after
@@ -365,13 +366,17 @@ class PreviewWindow:
         # F9/AC-UI-8: the fill state is announced by this widget's text
         self.fill_status = ttk.Label(bar)
         self.fill_status.pack(side="left", padx=12)
+        # MD-25: « À propos » is appended after « Annuler » (rightmost of the bar)
+        self.about_button = ttk.Button(bar, text=ABOUT, command=self.about)
+        self.about_button.pack(side="right")
         cancel = ttk.Button(bar, text="Annuler", command=self.cancel)
         cancel.pack(side="right", padx=4)
         self.confirm_button = ttk.Button(bar, text="Confirmer", command=self.ask_confirm)
         self.confirm_button.pack(side="right")
         self.summary = ttk.Label(bar)
         self.summary.pack(side="right", padx=12)
-        self.tab_order.extend([self.regenerate_button, *extra, self.confirm_button, cancel])
+        self.tab_order.extend([self.regenerate_button, *extra, self.confirm_button, cancel,
+                               self.about_button])
 
     # ---- thumbnails (never blocking the UI thread) ---------------------
     def load_thumbnails(self, indexes):
@@ -842,7 +847,6 @@ class PreviewWindow:
         self.drawn[index] = self.shots[index][1]
         self.directions[index] = DIRECTION_AFTER
         self.kept[index] = True
-        self.exclusions[index] = 0
         self.durations[index] = self.cut_duration(index)
         self.load_thumbnails([index])
         self.refresh_all()
@@ -1024,7 +1028,6 @@ class PreviewWindow:
             video, _ = self.shots[index]
             self.shots[index] = (video, self.drawn[index])
         self.release(index)
-        self.exclusions[index] = 0
         self.kept[index] = True
         self.durations[index] = self.cut_duration(index)  # Garder resets the override (D2)
         self.directions[index] = DIRECTION_AFTER
@@ -1033,13 +1036,8 @@ class PreviewWindow:
     def exclude(self, index):
         if index == self.playing:
             self.stop_playback()
-        self.exclusions[index] += 1
         if self.shots[index] is not None:
             self.rejected[index].add(self.shots[index])
-        if self.exclusions[index] >= MAX_EXCLUSIONS and self.absorb(index):
-            self.refresh_all()
-            self.fill_status.configure(text=ABSORBED)
-            return
         self.kept[index] = False
         self.fill_excluded()  # F9: an explicit in-session Exclure triggers the auto-fill
         self.refresh_all()
@@ -1120,22 +1118,34 @@ class PreviewWindow:
         self.drawn = [slot[1] for slot in self.shots]
         self.directions = [DIRECTION_AFTER] * len(self.shots)  # D19: régénérer resets to Après
         self.kept = [True] * len(self.shots)
-        self.exclusions = [0] * len(self.shots)
         self.rejected = [set() for _ in self.shots]
         self.durations = [self.cut_duration(i) for i in range(len(self.shots))]  # overrides reset
         self.load_thumbnails(range(len(self.shots)))
         self.refresh_all()
 
     def ask_confirm(self):
-        """The « Confirmer » button: never writes a black hole without asking."""
-        hole = self.cuts[-1] - self.cuts[0] - self.kept_coverage()
+        """The « Confirmer » button: never writes a black hole without asking.
+
+        MD-27: with a remaining hole the dialog offers exactly two choices
+        (combler puis écrire / Annuler, default Annuler) — « écrire avec les
+        trous » is gone. When the coverage stays impossible after the fill
+        (footage shorter than the song), the « Couverture impossible » message
+        is shown and Confirmer is blocked: no project is written with a hole.
+        """
+        song = self.cuts[-1] - self.cuts[0]
+        hole = song - self.kept_coverage()
         if any(self.kept) and hole > HOLE_TOLERANCE:
-            answer = messagebox.askyesnocancel("Trous dans le montage",
-                                               HOLES_QUESTION.format(hole=hole), parent=self.root)
-            if answer is None:
+            answer = messagebox.askokcancel("Trous dans le montage",
+                                            HOLES_QUESTION.format(hole=hole),
+                                            default="cancel", parent=self.root)
+            if not answer:
                 return
-            if answer:
-                self.close_gaps()
+            self.close_gaps()
+            hole = song - self.kept_coverage()
+            if hole > HOLE_TOLERANCE:
+                messagebox.showwarning("Couverture impossible",
+                                       IMPOSSIBLE_COVERAGE.format(hole=hole), parent=self.root)
+                return
         self.confirm()
 
     def confirm(self):
@@ -1146,6 +1156,15 @@ class PreviewWindow:
         self.result = [(shot[0], shot[1], self.durations[i]) if self.kept[i] else None
                        for i, shot in enumerate(self.shots)]
         self.close()
+
+    def about(self):
+        """« À propos » (MD-25): stops playback, then shows the version read from
+        the VERSION file."""
+        self.stop_playback()
+        import auto_beat  # lazy: importing the preview never pulls in the pipeline
+        messagebox.showinfo(ABOUT_TITLE,
+                            f"montage_beat\nVersion : {auto_beat.read_version()}",
+                            parent=self.root)
 
     def cancel(self):
         self.result = None
