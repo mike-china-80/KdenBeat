@@ -39,8 +39,6 @@ ADD_MUSIC = "Ajouter un morceau…"
 ADD_MUSIC_WARNING = ("Ajouter un morceau retire tous les plans sur la nouvelle durée : "
                      "vos réglages actuels seront perdus. Continuer ?")
 HOLE_TOLERANCE = 0.05     # seconds: a smaller gap is only rounding
-MAX_EXCLUSIONS = 3        # third exclusion of a slot: it is dropped, the previous shot covers it
-ABSORBED = "Retiré : le plan précédent est allongé."
 ZOOM_IN, ZOOM_OUT = "Zoom +", "Zoom −"
 ZOOM_STEP, ZOOM_MAX = 1.5, 20.0
 SHORT_SLOT = 1.0          # an empty slot shorter than this goes to the previous shot
@@ -229,7 +227,6 @@ class PreviewWindow:
         self.tab_order = []                   # focusable widgets, in authored Tab order
         self.zoom = 1.0                       # timeline zoom factor
         self.drag = None                      # slot pressed on the timeline
-        self.exclusions = [0] * len(shots)    # times each slot was excluded
         self.rejected = [set() for _ in shots]  # excerpts refused for each slot
         self.generation = 0                   # makes thumbnail names unique after a redraw
         self.pending_thumbnails = {}          # index -> (path, future), polled via root.after
@@ -848,7 +845,6 @@ class PreviewWindow:
         self.drawn[index] = self.shots[index][1]
         self.directions[index] = DIRECTION_AFTER
         self.kept[index] = True
-        self.exclusions[index] = 0
         self.durations[index] = self.cut_duration(index)
         self.load_thumbnails([index])
         self.refresh_all()
@@ -1030,7 +1026,6 @@ class PreviewWindow:
             video, _ = self.shots[index]
             self.shots[index] = (video, self.drawn[index])
         self.release(index)
-        self.exclusions[index] = 0
         self.kept[index] = True
         self.durations[index] = self.cut_duration(index)  # Garder resets the override (D2)
         self.directions[index] = DIRECTION_AFTER
@@ -1039,13 +1034,8 @@ class PreviewWindow:
     def exclude(self, index):
         if index == self.playing:
             self.stop_playback()
-        self.exclusions[index] += 1
         if self.shots[index] is not None:
             self.rejected[index].add(self.shots[index])
-        if self.exclusions[index] >= MAX_EXCLUSIONS and self.absorb(index):
-            self.refresh_all()
-            self.fill_status.configure(text=ABSORBED)
-            return
         self.kept[index] = False
         self.fill_excluded()  # F9: an explicit in-session Exclure triggers the auto-fill
         self.refresh_all()
@@ -1126,7 +1116,6 @@ class PreviewWindow:
         self.drawn = [slot[1] for slot in self.shots]
         self.directions = [DIRECTION_AFTER] * len(self.shots)  # D19: régénérer resets to Après
         self.kept = [True] * len(self.shots)
-        self.exclusions = [0] * len(self.shots)
         self.rejected = [set() for _ in self.shots]
         self.durations = [self.cut_duration(i) for i in range(len(self.shots))]  # overrides reset
         self.load_thumbnails(range(len(self.shots)))

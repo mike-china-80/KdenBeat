@@ -1020,3 +1020,49 @@ def test_about_click_stops_playback(tmp_path):
         window.about()
     assert window.playing is None
     assert window.players == {}
+
+
+# ---- P3-no-absorb-reset: 3 successive exclusions no longer absorb/reset (MD-26, AC-38/D24 amended) ----
+
+def test_absorb_constants_and_exclusion_counter_are_gone(tmp_path):
+    assert not hasattr(preview_ui, "MAX_EXCLUSIONS")
+    assert not hasattr(preview_ui, "ABSORBED")
+    window, _, _ = make_window(tmp_path)
+    assert not hasattr(window, "exclusions")
+
+
+def test_exclude_same_slot_three_and_four_times_never_absorbs(tmp_path):
+    window, _, _ = make_window(tmp_path)  # default fill stub fills nothing: the slot stays excluded
+    with mock.patch.object(window, "absorb") as absorb_mock:
+        for _ in range(4):  # 3rd and 4th exclusion of the same slot
+            window.exclude(0)
+        absorb_mock.assert_not_called()  # the 3rd exclusion no longer drops the slot
+    assert window.kept[0] is False  # still excluded after 3 (and 4) exclusions
+    # fill_excluded ran on every exclusion
+    assert [c["mode"] for c in window.regenerate_calls] == ["fill"] * 4
+    texts = [c.kwargs.get("text") for c in window.fill_status.configure.call_args_list]
+    assert not any(t and "Retiré" in t for t in texts)  # ABSORBED is never shown
+    assert window.durations[1] == 3.0  # the previous shot was never lengthened over the slot
+    window.keep(0)
+    assert window.kept[0] is True
+    assert not hasattr(window, "exclusions")  # the counter is not recreated by keep()
+
+
+def test_reexclude_refilled_slot_repeatedly_never_absorbs(tmp_path):
+    draws = iter([[(0, 0.5), (1, 2.0)]] * 4)  # the fill always re-draws the slot
+
+    def regen(current=None, mode="all"):
+        if mode == "fill":
+            return next(draws)
+        return [(0, 0.0), (1, 2.0)]
+
+    window, _, _ = make_window(tmp_path, regenerate=regen)
+    with mock.patch.object(window, "absorb") as absorb_mock:
+        for _ in range(4):
+            window.exclude(0)
+        absorb_mock.assert_not_called()
+    assert window.kept == [True, True]  # the last fill re-drew the slot: still excludable
+    assert window.shots[0] == (0, 0.5)
+    assert [c["mode"] for c in window.regenerate_calls] == ["fill"] * 4
+    texts = [c.kwargs.get("text") for c in window.fill_status.configure.call_args_list]
+    assert not any(t and "Retiré" in t for t in texts)
