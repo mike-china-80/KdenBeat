@@ -1066,3 +1066,68 @@ def test_reexclude_refilled_slot_repeatedly_never_absorbs(tmp_path):
     assert [c["mode"] for c in window.regenerate_calls] == ["fill"] * 4
     texts = [c.kwargs.get("text") for c in window.fill_status.configure.call_args_list]
     assert not any(t and "Retiré" in t for t in texts)
+
+
+# ---- P4-no-gap-reallocation: MD-27 « Confirmer » 2-choice dialog, no holes written ----
+
+def holed_window(tmp_path):
+    """A window with a remaining hole: slot 0 shortened to 1.0 s (coverage 4.0 < 5.0)."""
+    return make_window(tmp_path, shots=[(0, 0.0, 1.0), (1, 2.0)])
+
+
+def test_p4_holes_question_is_two_choices_without_write_with_holes():
+    assert "écrire avec les trous" not in preview_ui.HOLES_QUESTION
+    assert "combler puis écrire" in preview_ui.HOLES_QUESTION
+    assert preview_ui.IMPOSSIBLE_COVERAGE.startswith(
+        "Couverture impossible : {hole:.1f} s restent sans plan")
+
+
+def test_p4_ask_confirm_annuler_default_blocks_without_writing(tmp_path):
+    window, root, _ = holed_window(tmp_path)
+    hole = 5.0 - window.kept_coverage()
+    assert hole > preview_ui.HOLE_TOLERANCE
+    with mock.patch.object(preview_ui, "messagebox") as messagebox_mock:
+        messagebox_mock.askokcancel.return_value = False  # Annuler (the default choice)
+        window.ask_confirm()
+        messagebox_mock.askokcancel.assert_called_once_with(
+            "Trous dans le montage", preview_ui.HOLES_QUESTION.format(hole=hole),
+            default="cancel", parent=root)
+        messagebox_mock.askyesnocancel.assert_not_called()  # the 3-choice dialog is gone
+        messagebox_mock.showwarning.assert_not_called()
+    assert window.result is None and window._closed is False  # Confirmer blocked
+
+
+def test_p4_ask_confirm_combler_puis_ecrire_fills_then_writes(tmp_path):
+    window, root, _ = holed_window(tmp_path)
+    with mock.patch.object(preview_ui, "messagebox") as messagebox_mock:
+        messagebox_mock.askokcancel.return_value = True  # OK: combler puis écrire
+        window.ask_confirm()
+        messagebox_mock.askokcancel.assert_called_once()
+        messagebox_mock.showwarning.assert_not_called()  # coverage reached the song
+    assert window.kept_coverage() >= 5.0 - 1e-9
+    assert window.result == [(0, 0.0, 2.0), (1, 2.0, 3.0)]  # holes filled, then written
+    assert window._closed is True
+
+
+def test_p4_ask_confirm_impossible_coverage_blocks_confirmer(tmp_path):
+    window, root, _ = holed_window(tmp_path)
+    window.catalog = [dict(item, duration=1.0) for item in CATALOG]  # footage too short
+    with mock.patch.object(preview_ui, "messagebox") as messagebox_mock:
+        messagebox_mock.askokcancel.return_value = True
+        window.ask_confirm()
+        hole = 5.0 - window.kept_coverage()
+        assert hole > preview_ui.HOLE_TOLERANCE  # the fill could not cover the song
+        messagebox_mock.showwarning.assert_called_once_with(
+            "Couverture impossible", preview_ui.IMPOSSIBLE_COVERAGE.format(hole=hole),
+            parent=root)
+    assert window.result is None and window._closed is False  # Confirmer blocked
+
+
+def test_p4_ask_confirm_without_hole_writes_directly_no_dialog(tmp_path):
+    window, _, _ = make_window(tmp_path)  # coverage == song: no hole
+    with mock.patch.object(preview_ui, "messagebox") as messagebox_mock:
+        window.ask_confirm()
+        messagebox_mock.askokcancel.assert_not_called()
+        messagebox_mock.showwarning.assert_not_called()
+    assert window.result == [(0, 0.0, 2.0), (1, 2.0, 3.0)]
+    assert window._closed is True

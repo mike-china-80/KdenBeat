@@ -344,10 +344,13 @@ def write_project(output_path, music_path, catalog, cuts, audio_duration, transi
     shots: one entry per cut interval, as returned by compute_shots when None.
     An entry is (video index, start in seconds) — legacy 2-tuple — or
     (video index, start in seconds, duration override) as returned by the
-    preview (D4). An entry that is None is an excluded shot: its interval
-    stays empty. An override is honored up to the following excluded slots
-    (never across a kept shot); a shortened shot leaves a <blank>, and the
-    clip length itself is clamped to the source video.
+    preview (D4). An entry that is None is an excluded shot: the covering
+    pass below extends the previous placed clip over its interval (a leading
+    excluded run stretches the first kept clip back to position 0), so track
+    V1 carries no <blank> whenever at least one shot is kept and the sources
+    are long enough. An override is honored up to the following excluded
+    slots (never across a kept shot); a shortened kept shot still leaves a
+    <blank>, and the clip length itself is clamped to the source video.
     """
     total = sec_to_frames(audio_duration)
     sequence = "{%s}" % uuid.uuid4()
@@ -430,6 +433,30 @@ def write_project(output_path, music_path, catalog, cuts, audio_duration, transi
                        "start": start, "end": start + length - 1,
                        "position": positions[slot]})
     shots = placed
+
+    # MD-27 covering pass: never a gap — each excluded slot's interval is
+    # covered by extending the previous placed clip over it, and a leading
+    # excluded run stretches the first kept clip back to position 0. The
+    # extension is clamped to the source frames (pulling the start back when
+    # needed), so V1 carries no <blank> whenever at least one shot is kept
+    # and the sources are long enough. Frame math on the sec_to_frames
+    # positions keeps the clips contiguous: pos[i+1] == pos[i] + len[i].
+    kept_slots = [i for i, shot in enumerate(shots) if shot is not None]
+    for order, slot in enumerate(kept_slots):
+        shot = shots[slot]
+        position, start = shot["position"], shot["start"]
+        length = shot["end"] - start + 1
+        if order == 0 and slot > 0:
+            position, length = 0, position + length  # leading run: stretch back to 0
+        following = slot + 1
+        while following < len(shots) and shots[following] is None:
+            following += 1
+        if following > slot + 1:  # an excluded run follows: cover it entirely
+            run_end = total if following == len(shots) else positions[following]
+            length = max(length, run_end - position)
+        length = min(length, shot["frames"])  # clamp the length to the source frames
+        start = max(0, min(start, shot["frames"] - length))
+        shot["start"], shot["end"], shot["position"] = start, start + length - 1, position
 
     # A mix = the two shots overlap, straddling the cut
     mixes = []
