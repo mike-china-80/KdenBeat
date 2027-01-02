@@ -61,7 +61,7 @@ Le code est dans [auto_beat.py](auto_beat.py). Le dossier, la musique et la sort
 | `--seed` | graine entière pour reproduire la sélection des plans | aucune (tirage aléatoire) |
 | `-p`, `--preview` | ouvre la fenêtre d'aperçu des plans avant d'écrire le projet | désactivé |
 | `-r`, `--resume` | reprend un projet `.kdenlive` existant en lecture seule, puis écrit une nouvelle version | aucune |
-| `-v`, `--version` | affiche la version sur une seule ligne (`montage_beat v1.5.1`, lue dans [VERSION](VERSION)) et sort avec le code 0, avant tout autre traitement | aucune |
+| `-v`, `--version` | affiche la version sur une seule ligne (`montage_beat v1.5.2`, lue dans [VERSION](VERSION)) et sort avec le code 0, avant tout autre traitement | aucune |
 
 ```bash
 python auto_beat.py --dir "D:\ski_2027" --music "LonelyBoy.mp3"
@@ -71,13 +71,13 @@ python auto_beat.py --dir "D:\ski_2027" --music "LonelyBoy.mp3"
 Lancé **sans aucun argument**, `python auto_beat.py` ouvre la fenêtre « Lancer un montage » (tkinter, déjà fourni avec Python) :
 
 * cinq groupes de champs : **dossier** (texte + « Parcourir… »), **musique** (texte + « Parcourir… », navigation ou saisie libre), **« Reprendre un projet existant »** (sélecteur de fichier `.kdenlive`), tirage **« Aléatoire »** (défaut) avec **« Graine »** entière optionnelle, **« Aperçu avant écriture »** cochée par défaut ;
-* trois boutons : **« Lancer »** exécute le montage avec les paramètres saisis (aucune action de pipeline avant ce clic) ; **« Annuler »** — ou Escape, ou la fermeture de la fenêtre — ferme sans rien écrire et sort avec le code 0 ; **« À propos »** affiche la version lue dans le fichier [VERSION](VERSION) (`montage_beat`, `Version : v1.5.1`) sans rien écrire ;
+* trois boutons : **« Lancer »** exécute le montage avec les paramètres saisis (aucune action de pipeline avant ce clic) ; **« Annuler »** — ou Escape, ou la fermeture de la fenêtre — ferme sans rien écrire et sort avec le code 0 ; **« À propos »** affiche la version lue dans le fichier [VERSION](VERSION) (`montage_beat`, `Version : v1.5.2`) sans rien écrire ;
 * avec un projet repris valide dans « Reprendre un projet existant », **« Lancer »** est actif **sans saisir ni dossier ni musique** : ces deux champs sont pré-remplis en lecture seule avec « repris du projet » dans les légendes des groupes (dossier dérivé du projet, musique restaurée) ; vider la reprise réengage la saisie obligatoire.
 
 Dès qu'un argument est présent (`-h`, `-d`, `-m`, `-o`, `--seed`, `-p`, `-r`, `-v`), le lanceur n'est jamais ouvert et le comportement est celui de la ligne de commande. `-v`/`--version` affiche la version et termine immédiatement :
 
 ```bash
-python auto_beat.py -v        # affiche : montage_beat v1.5.1  (code 0)
+python auto_beat.py -v        # affiche : montage_beat v1.5.2  (code 0)
 ``` Sans argument mais sans affichage (ou sans `tkinter`), le script affiche `No display available: falling back to the default CLI run.` puis effectue le run CLI par défaut de la 1.1.1.
 
 #### Reprendre un projet existant (`--resume`)
@@ -129,7 +129,7 @@ Chaque carte permet aussi de :
 
 Avec `--seed N`, la sélection est reproductible : la graine est affichée dans la console (`Seed: N`). Sans `--preview` ni `--seed`, le script se comporte comme en 1.0.0. Si aucun affichage ou `tkinter` n'est disponible, le script s'arrête avec le code 3. Un **Ctrl+C** pendant l'analyse des vidéos annule les tâches en attente, affiche `Analysis interrupted: no project written.` et se termine avec le **code 130**, sans écrire de projet.
 
-Spécifications : [version actuelle 1.5.1](docs/spec-v1.5.1.md), [version 1.5.0](docs/spec-v1.5.0.md), [version 1.4.1](docs/spec-v1.4.1.md) (recheck soldé en 1.5.0, voir §6), [version 1.4.0](docs/spec-v1.4.0.md), [version 1.3.0](docs/spec-v1.3.0.md), [version 1.2.0](docs/spec-v1.2.0.md), [version 1.0.0](docs/spec-v1.0.0-current.md), [version 1.1.0](docs/spec-v1.1.0.md) et [version 1.1.1](docs/spec-v1.1.1.md). Historique : [CHANGELOG.md](CHANGELOG.md).
+Spécifications : [version actuelle 1.5.2](docs/spec-v1.5.2.md), [version 1.5.1](docs/spec-v1.5.1.md), [version 1.5.0](docs/spec-v1.5.0.md), [version 1.4.1](docs/spec-v1.4.1.md) (recheck soldé en 1.5.0, voir §6), [version 1.4.0](docs/spec-v1.4.0.md), [version 1.3.0](docs/spec-v1.3.0.md), [version 1.2.0](docs/spec-v1.2.0.md), [version 1.0.0](docs/spec-v1.0.0-current.md), [version 1.1.0](docs/spec-v1.1.0.md) et [version 1.1.1](docs/spec-v1.1.1.md). Historique : [CHANGELOG.md](CHANGELOG.md).
 
 ### C. Lancer le script
 1. Place tes fichiers `.MP4` de GoPro et le fichier audio dans `C:\202612_ski`.
