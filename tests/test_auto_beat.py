@@ -1,10 +1,12 @@
 """Unit tests of the pure logic of auto_beat.py (no media, no display needed)."""
+import concurrent.futures
 import importlib
 import os
 import random
 import shutil
 import subprocess
 import sys
+import threading
 import types
 from unittest import mock
 
@@ -20,6 +22,15 @@ for _name in ("cv2", "librosa", "numpy"):
         sys.modules[_name] = mock.MagicMock()
 
 import auto_beat  # noqa: E402
+
+REAL_LOAD_PROGRESS = auto_beat.load_progress
+
+
+@pytest.fixture(autouse=True)
+def no_progress_window():
+    """AC-26: no test ever opens a real progress window; tests that need one patch it again."""
+    with mock.patch.object(auto_beat, "load_progress", return_value=None):
+        yield
 
 
 def make_catalog(*durations, action=(1.0,)):
@@ -1056,3 +1067,183 @@ def test_fill_shots_same_seed_with_empty_or_none_rejected():
         results.append(auto_beat.fill_shots(catalog, [3.0, 3.0], [(0, 1.0), None], 6.0,
                                             rejected=rejected))
     assert results[0] == results[1] == results[2]
+
+
+class FakeProgress:
+    """Progress window double recording every call into a shared event list."""
+
+    def __init__(self, events, cancel_after_pumps=None):
+        self.events = events
+        self.cancelled = False
+        self.pumps = 0
+        self.cancel_after_pumps = cancel_after_pumps
+
+    def set_stage(self, label):
+        self.events.append(("stage", label))
+
+    def set_progress(self, done, total, detail=""):
+        self.events.append(("progress", done, total))
+
+    def pump(self):
+        self.pumps += 1
+        if self.cancel_after_pumps is not None and self.pumps >= self.cancel_after_pumps:
+            self.cancelled = True
+
+    def close(self):
+        self.events.append(("close",))
+
+
+def run_preview(tmp_path, progress, show, find=None, preview=True):
+    (tmp_path / "a.MP4").write_text("")
+    (tmp_path / "m.mp3").write_text("")
+    ui = types.SimpleNamespace(show_preview=show)
+    with mock.patch.object(auto_beat, "creation_date", return_value=""), \
+         mock.patch.object(auto_beat.shutil, "which", return_value="ffmpeg"), \
+         mock.patch.object(auto_beat, "load_preview", return_value=ui), \
+         mock.patch.object(auto_beat, "load_progress", return_value=progress) as loader, \
+         mock.patch.object(auto_beat, "analyze_beats",
+                           return_value=([0.0, 3.0, 6.0], 6.0, [0.0, 1.0])), \
+         mock.patch.object(auto_beat, "find_action_moments",
+                           side_effect=find or (lambda v: (20.0, [2.0, 5.0]))), \
+         mock.patch.object(auto_beat, "choose_transitions", return_value=[(0, None)]), \
+         mock.patch.object(auto_beat, "write_project") as write:
+        code = auto_beat.generate_kdenlive(str(tmp_path), "m.mp3", preview=preview, seed=1)
+    return code, write, loader
+
+
+def test_ac21_import_does_not_pull_progress_ui_or_tkinter():
+    code = ("import sys, importlib\n"
+            "from unittest import mock\n"
+            "for n in ('cv2', 'librosa', 'numpy'):\n"
+            "    try:\n"
+            "        importlib.import_module(n)\n"
+            "    except ImportError:\n"
+            "        sys.modules[n] = mock.MagicMock()\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import auto_beat\n"
+            "sys.exit(1 if 'progress_ui' in sys.modules or 'tkinter' in sys.modules else 0)\n")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    result = subprocess.run([sys.executable, "-c", code, root], capture_output=True)
+    assert result.returncode == 0, result.stderr.decode()
+
+
+def real_load_progress():
+    """Calls the real loader, bypassing the autouse patch."""
+    return REAL_LOAD_PROGRESS()
+
+
+def test_load_progress_returns_window_or_none():
+    fake = types.ModuleType("progress_ui")
+    window = object()
+    fake.open_progress = lambda: window
+    with mock.patch.dict(sys.modules, {"progress_ui": fake}):
+        assert real_load_progress() is window
+    fake.open_progress = lambda: None
+    with mock.patch.dict(sys.modules, {"progress_ui": fake}):
+        assert real_load_progress() is None
+    with mock.patch.dict(sys.modules, {"progress_ui": None}):  # ImportError on import
+        assert real_load_progress() is None
+
+
+@pytest.mark.parametrize("preview,window", [(True, True), (True, False), (False, True), (False, False)])
+def test_ac22_preview_and_display_matrix(tmp_path, preview, window):
+    events = []
+    progress = FakeProgress(events) if window else None
+    code, write, loader = run_preview(
+        tmp_path, progress, lambda catalog, cuts, bt, mp, shots, **k: list(shots), preview=preview)
+    assert code == 0
+    if preview:
+        loader.assert_called_once()
+    else:
+        loader.assert_not_called()  # never opened without --preview
+    assert bool(events) == (preview and window)
+    write.assert_called_once()
+
+
+def test_ac23_cancel_returns_130_and_writes_nothing(tmp_path, capsys):
+    events = []
+    progress = FakeProgress(events, cancel_after_pumps=1)
+    release = threading.Event()
+
+    def slow(video):
+        release.wait(5)
+        return (20.0, [2.0, 5.0])
+
+    shown = []
+    with mock.patch.object(auto_beat, "ThreadPoolExecutor") as pool_cls:
+        pool = pool_cls.return_value
+        pool.submit.side_effect = lambda fn, v: concurrent.futures.Future()  # never completes
+        code, write, _ = run_preview(tmp_path, progress, lambda *a, **k: shown.append(1), find=slow)
+    release.set()
+    assert code == 130
+    write.assert_not_called()
+    assert not shown
+    pool.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
+    assert "Analysis interrupted: no project written." in capsys.readouterr().out
+    assert events[-1] == ("close",)
+
+
+def test_ac24_pump_called_on_timeouts_and_result_matches(tmp_path, capsys):
+    futures = [concurrent.futures.Future() for _ in range(2)]
+    timeouts = []
+
+    def fake_result(timeout=None):
+        timeouts.append(timeout)
+        if len(timeouts) < 3:
+            raise concurrent.futures.TimeoutError
+        return (9.0, [1.0])
+
+    futures[0].result = fake_result
+    futures[1].set_result((8.0, [2.0]))
+    progress = FakeProgress([])
+    videos = ["a.MP4", "b.MP4"]
+    with mock.patch.object(auto_beat, "creation_date", return_value=""):
+        with_window = auto_beat._collect(futures, videos, progress)
+        log_with = capsys.readouterr().out
+        plain = [concurrent.futures.Future() for _ in range(2)]
+        plain[0].set_result((9.0, [1.0]))
+        plain[1].set_result((8.0, [2.0]))
+        without = auto_beat._collect(plain, videos)
+        log_without = capsys.readouterr().out
+    assert progress.pumps == 2
+    assert with_window == without == [(9.0, [1.0]), (8.0, [2.0])]
+    assert log_with == log_without
+    assert ("progress", 2, 2) in progress.events
+
+
+@pytest.mark.parametrize("path", ["normal", "cancel", "exception"])
+def test_ac25_close_happens_before_show_preview(tmp_path, path):
+    events = []
+    progress = FakeProgress(events)
+
+    def show(catalog, cuts, bt, mp, shots, **k):
+        events.append(("show",))
+        return list(shots)
+
+    if path == "normal":
+        code, _, _ = run_preview(tmp_path, progress, show)
+        assert code == 0
+        assert events.index(("close",)) < events.index(("show",))
+    elif path == "cancel":
+        progress.cancelled = True
+        with mock.patch.object(auto_beat, "_collect", side_effect=KeyboardInterrupt):
+            code, _, _ = run_preview(tmp_path, progress, show)
+        assert code == 130
+        assert events.count(("close",)) == 1 and ("show",) not in events
+    else:
+        with mock.patch.object(auto_beat, "_collect", side_effect=RuntimeError("boom")):
+            with pytest.raises(RuntimeError):
+                run_preview(tmp_path, progress, show)
+        assert events.count(("close",)) == 1 and ("show",) not in events
+
+
+def test_stages_are_announced_in_order(tmp_path):
+    events = []
+    run_preview(tmp_path, FakeProgress(events), lambda catalog, cuts, bt, mp, shots, **k: list(shots))
+    stages = [e[1] for e in events if e[0] == "stage"]
+    assert stages == ["Analyse de la musique", "Détection des temps",
+                      "Analyse des vidéos", "Choix des transitions"]
+
+
+def test_ac26_load_progress_is_patched_for_every_test():
+    assert auto_beat.load_progress() is None  # the autouse fixture is active
