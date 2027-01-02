@@ -200,7 +200,7 @@ def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, p
     allow_fallback=False, returns None when no action moment fits: the
     fill mode (D15) leaves the slot excluded instead of forcing a shot.
     `rejected` is a set of (video index, start) excerpts the user excluded:
-    they are never drawn as action moments; with none left and
+    neither they nor a moment overlapping them is drawn as an action moment; with none left and
     allow_fallback=False the result is None. The fallback branch ignores it.
     """
     slice_length = total / slice_count
@@ -211,7 +211,8 @@ def pick_shot(catalog, starts, total, slice_index, slice_count, shot_duration, p
         for t in item["action"]
         if max(a, previous_end) <= starts[idx] + t < b
         and t + shot_duration < item["duration"] - 0.5
-        and (idx, t) not in (rejected or ())
+        and not any(idx == video and abs(t - refused) < shot_duration
+                    for video, refused in rejected or ())
     ]
     if candidates:
         return random.choice(candidates)

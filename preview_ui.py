@@ -817,9 +817,10 @@ class PreviewWindow:
         if j is not None and not self.kept[index] and self.durations[j] > self.span(j, index - 1):
             self.durations[j] = self.span(j, index - 1)
 
-    def draw_between(self, index):
-        """Picks an excerpt filmed between the neighbouring kept shots, so that
-        the chronology holds, and never one already refused for this slot."""
+    def between(self, index):
+        """An excerpt for this slot, filmed between the neighbouring kept shots so
+        that the chronology holds, and showing nothing the user refused for it.
+        None when there is no such excerpt."""
         need = self.cut_duration(index)
         starts, total = [], 0.0
         for item in self.catalog:
@@ -833,23 +834,38 @@ class PreviewWindow:
         if k is not None and self.shots[k] is not None:
             high = starts[self.shots[k][0]] + self.shots[k][1]
 
-        def usable(video, t):
-            return (low <= starts[video] + t and starts[video] + t + need <= high
-                    and t + need < self.catalog[video]["duration"] - 0.5
-                    and (video, t) not in self.rejected[index])
-
-        found = [(v, t) for v, item in enumerate(self.catalog)
-                 for t in item["action"] if usable(v, t)]
-        if not found:  # no action moment there: any excerpt of the same interval
-            for _ in range(50):
-                position = random.uniform(low, max(low, high - need))
-                v = max(i for i, d in enumerate(starts) if d <= position)
-                if usable(v, position - starts[v]):
-                    found = [(v, position - starts[v])]
-                    break
+        found = [(v, t) for v, item in enumerate(self.catalog) for t in item["action"]
+                 if low <= starts[v] + t and starts[v] + t + need <= high
+                 and t + need < item["duration"] - 0.5 and not self.refused(index, (v, t))]
         if found:
             return random.choice(found)
-        return self._slot_shot(self.reroll(self.shots, index))  # no room between them
+        # no action moment there: any start of the same interval, minus the refused ones
+        windows = []
+        for v, item in enumerate(self.catalog):
+            free = [(max(0.0, low - starts[v]),
+                     min(item["duration"] - 0.5 - need, high - starts[v] - need) - 0.001)]
+            for video, t in self.rejected[index]:
+                if video == v:
+                    free = [part for a, b in free
+                            for part in ((a, min(b, t - need)), (max(a, t + need), b))]
+            windows.extend((v, a, b) for a, b in free if b > a)
+        if not windows:
+            return None
+        v, a, b = random.choices(windows, weights=[b - a for _, a, b in windows])[0]
+        return v, random.uniform(a, b)
+
+    def alternative(self, index):
+        """The replacement of an excluded shot when the fill mode has none."""
+        return self.between(index)
+
+    def refused(self, index, shot):
+        """True when the excerpt shows images of one the user excluded from this slot."""
+        need = self.cut_duration(index)
+        return any(shot[0] == video and abs(shot[1] - t) < need for video, t in self.rejected[index])
+
+    def draw_between(self, index):
+        """Like between(), but always returns a shot: the « + » must fill the hole."""
+        return self.between(index) or self._slot_shot(self.reroll(self.shots, index))
 
     def fill_hole(self, index):
         """The « + » of the timeline: puts an excerpt in this hole."""
@@ -1065,13 +1081,13 @@ class PreviewWindow:
         return sum(d for d, kept in zip(self.durations, self.kept) if kept)
 
     def fill_excluded(self, index):
-        """F9/D15 auto-fill after the exclusion of slot `index`: draws only the excluded
-        (None) slots, via the fill mode of the regenerate callback, which receives the
-        refused excerpts. Kept shots and duration overrides stay untouched.
+        """F9/D15 auto-fill after the exclusion of slot `index`: replaces that slot
+        only, so the slots excluded before stay excluded. Kept shots and duration
+        overrides stay untouched.
 
-        A slot is refilled only with an excerpt absent from its `rejected` set, even
-        when the callback ignores it. Never fires when the song is already covered:
-        no draw (no over-fill). Never called on preview open.
+        The shot proposed by the fill mode of the regenerate callback is used when
+        it is new to this slot; otherwise an excerpt filmed between the neighbouring
+        shots is drawn (D41). Never fires when the song is already covered.
 
         Args:
             index: the slot just excluded, named in the returned message.
@@ -1080,30 +1096,23 @@ class PreviewWindow:
             The French status text: replaced, no other plan available, or already covered.
         """
         song = self.cuts[-1]
-        if self.kept_coverage() >= song - 1e-9:
+        if self.kept_coverage() >= song - 1e-9 or self.covered(index):
             return EXCLUDED_ALREADY_COVERED.format(n=index + 1, song=song)
         current = [slot if kept else None for slot, kept in zip(self.shots, self.kept)]
         filled = self.regenerate(current, mode="fill", rejected=self.rejected)
-        added = []
-        for slot_index, slot in enumerate(filled):
-            shot = self._slot_shot(slot)
-            if shot is not None and not self.kept[slot_index] and shot not in self.rejected[slot_index]:
-                self.shots[slot_index] = shot
-                self.drawn[slot_index] = shot[1]
-                self.directions[slot_index] = DIRECTION_AFTER  # D19: a fresh draw opens Après
-                self.kept[slot_index] = True
-                self.durations[slot_index] = self.cut_duration(slot_index)  # fresh draw: default duration
-                added.append(slot_index)
-        if added:
-            self.load_thumbnails(added)  # newly filled shots are ordinary cards
-        if self.kept[index]:
-            video, start = self.shots[index]
-            return EXCLUDED_REPLACED.format(n=index + 1, fichier=os.path.basename(self.catalog[video]["path"]),
-                                            t=format_time(start))
-        hole = song - self.kept_coverage()
-        if hole <= 1e-9:
-            return EXCLUDED_ALREADY_COVERED.format(n=index + 1, song=song)
-        return EXCLUDED_NO_ALTERNATIVE.format(n=index + 1, hole=hole)
+        shot = self._slot_shot(filled[index])
+        if shot is None or shot in self.rejected[index]:
+            shot = self.alternative(index)
+        if shot is None:
+            return EXCLUDED_NO_ALTERNATIVE.format(n=index + 1, hole=song - self.kept_coverage())
+        self.shots[index] = shot
+        self.drawn[index] = shot[1]
+        self.directions[index] = DIRECTION_AFTER  # D19: a fresh draw opens Après
+        self.kept[index] = True
+        self.durations[index] = self.cut_duration(index)  # fresh draw: default duration
+        self.load_thumbnails([index])
+        return EXCLUDED_REPLACED.format(n=index + 1, fichier=os.path.basename(self.catalog[shot[0]]["path"]),
+                                        t=format_time(shot[1]))
 
     def replace(self, index):
         self.stop_playback()

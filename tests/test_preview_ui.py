@@ -28,11 +28,14 @@ SHOTS = [(0, 0.0), (1, 2.0)]
 
 
 def make_window(tmp_path, ffplay="ffplay", ffmpeg="ffmpeg", shots=None, cuts=None, initial=None,
-                transitions=None, regenerate=None):
+                transitions=None, regenerate=None, redraw=False):
     """Builds a PreviewWindow with tkinter/ttk and the thread pool mocked out.
 
     The default `regenerate` stub honours the frozen D15 signature
     (current=None, mode="all", rejected=None); every call is recorded in window.regenerate_calls.
+
+    Unless `redraw`, the between-neighbours replacement of an excluded shot (D41) is
+    switched off, so that the regenerate stub alone decides what refills a slot.
     """
     ttk_mock = mock.MagicMock()
     ttk_mock.Button.side_effect = lambda *a, **k: mock.MagicMock(name=f"button:{k.get('text')}")
@@ -65,6 +68,8 @@ def make_window(tmp_path, ffplay="ffplay", ffmpeg="ffmpeg", shots=None, cuts=Non
     window.mock_ttk = ttk_mock
     window.mock_tk = tk_mock
     window.regenerate_calls = calls
+    if not redraw:
+        window.alternative = lambda index: None
     return window, root, pool
 
 
@@ -1227,3 +1232,37 @@ def test_p4_ask_confirm_without_hole_writes_directly_no_dialog(tmp_path):
         messagebox_mock.showwarning.assert_not_called()
     assert window.result == [(0, 0.0, 2.0), (1, 2.0, 3.0)]
     assert window._closed is True
+
+
+# ---- D41: an excluded shot is replaced even without an action moment ----------
+
+def test_excluded_shot_is_replaced_by_images_it_did_not_show(tmp_path):
+    window, _, _ = make_window(tmp_path, redraw=True)  # the fill mode finds nothing
+    for _ in range(3):
+        refused = window.shots[0]
+        window.exclude(0)
+        assert window.kept[0] is True
+        video, start = window.shots[0]
+        assert video != refused[0] or abs(start - refused[1]) >= 2.0  # no overlap
+        assert video == 0 or start + 2.0 <= 2.0  # stays before the next shot (1, 2.0)
+
+
+def test_excluded_shot_stays_excluded_when_no_other_footage_fits(tmp_path):
+    window, _, _ = make_window(tmp_path, shots=[(0, 0.0), (0, 2.5)], redraw=True)
+    window.exclude(0)  # only 0..2.5 s precede the next shot, all overlapping the refused one
+    assert window.kept == [False, True] and window.shots[0] == (0, 0.0)
+
+
+def test_excluding_a_shot_leaves_the_earlier_exclusions_excluded(tmp_path):
+    window, _, _ = make_window(
+        tmp_path, shots=[(0, 0.0), (0, 2.5)],
+        regenerate=lambda current, mode, rejected: [(0, 6.0), (1, 5.0)])
+    window.kept[0] = False
+    window.exclude(1)
+    assert window.kept == [False, True] and window.shots[1] == (1, 5.0)
+
+
+def test_action_moment_overlapping_a_refused_excerpt_is_not_drawn():
+    import auto_beat
+    catalog = [{"path": "a.MP4", "duration": 60.0, "action": [10.0, 11.0]}]
+    assert auto_beat.fill_shots(catalog, [4.0], [None], 4.0, rejected=[{(0, 10.0)}]) == [None]
